@@ -406,8 +406,9 @@ def test_local_search_reports_convergence_and_invalid_values() -> None:
 
 
 def test_local_search_after_an_invalid_probe_stops_at_the_last_valid_point() -> None:
-    # L-BFGS-B cannot back off from a non-finite trial step: it stops at the
-    # last valid iterate and SciPy still reports success, far from the optimum.
+    # Here the restart after a non-finite trial step makes no progress: SciPy
+    # stays at the last valid iterate and still reports success, far from the
+    # optimum.
     target = np.array([0.25, 0.75])
     start = np.array([0.1, 0.5])
 
@@ -451,6 +452,48 @@ def test_local_search_treats_nan_like_any_invalid_value() -> None:
     assert nan_start.message == "stopped at numerically invalid noise settings"
 
 
+def test_local_search_that_backs_off_from_an_invalid_value_can_converge() -> None:
+    # SciPy meets an invalid trial at evaluation 6, restores the previous
+    # point, restarts, and converges on the projected-gradient test.
+    target = np.array([0.29980948, 0.8394558])
+    scale = np.array([3.999, 4.592])
+    invalid: list[int] = []
+
+    def invalid_band(point: np.ndarray) -> float:
+        if 0.56024 < point[0] < 0.61024:
+            invalid.append(1)
+            return np.inf
+        return float(np.sum(scale * (point - target) ** 2))
+
+    outcome = _optimization._local_search(invalid_band, np.array([0.086, 0.1516]), 30)
+    assert invalid
+    assert outcome.converged
+    assert "PROJECTED GRADIENT" in outcome.message
+    np.testing.assert_allclose(outcome.point, target, atol=1e-6)
+
+
+def test_local_search_keeps_scipy_stop_reason_after_an_invalid_value() -> None:
+    # The first invalid value is at evaluation 7; the search then reaches the
+    # optimum but SciPy stops on the evaluation budget.
+    target = np.array([0.791, 0.705])
+    scale = np.array([3.86, 3.64])
+    invalid: list[int] = []
+
+    def invalid_band(point: np.ndarray) -> float:
+        if 0.605 < point[0] < 0.718:
+            invalid.append(1)
+            return np.inf
+        return float(np.sum(scale * (point - target) ** 2))
+
+    outcome = _optimization._local_search(invalid_band, np.array([0.83, 0.298]), 20)
+    assert invalid
+    assert not outcome.converged
+    assert outcome.message == (
+        "STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT; a step reached "
+        "numerically invalid noise settings"
+    )
+
+
 def test_local_search_message_follows_the_returned_point_not_scipy_fun() -> None:
     # The start is invalid but its finite-difference probe is valid. SciPy
     # tries a valid point, exits ABNORMAL, and returns the start with ``fun``
@@ -479,7 +522,13 @@ def test_local_search_scores_a_returned_point_it_never_evaluated(
 ) -> None:
     def unseen_point(objective, start, **options):
         objective(start)
-        return SimpleNamespace(x=np.full(len(start), 0.25), success=True, message="")
+        # A probe of the returned point was invalid, so its gradient is not.
+        return SimpleNamespace(
+            x=np.full(len(start), 0.25),
+            success=True,
+            message="",
+            jac=np.array([np.inf, 0.0]),
+        )
 
     monkeypatch.setattr(_optimization, "minimize", unseen_point)
     seen: list[np.ndarray] = []

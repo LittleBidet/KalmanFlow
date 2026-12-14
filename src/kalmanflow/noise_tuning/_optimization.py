@@ -19,6 +19,11 @@ class _SearchOutcome:
     message: str
 
 
+# SciPy's default projected-gradient tolerance for L-BFGS-B.
+_PROJECTED_GRADIENT_TOLERANCE = 1e-5
+_INVALID_STEP = "a step reached numerically invalid noise settings"
+
+
 def _local_search(
     objective: Callable[[Array], float], start: Array, max_evaluations: int
 ) -> _SearchOutcome:
@@ -26,10 +31,16 @@ def _local_search(
 
     The objective is deterministic and smooth in log-parameter space, so a
     quasi-Newton method with finite-difference gradients converges in far
-    fewer evaluations than a global surrogate search. L-BFGS-B cannot step
-    through or back off from a non-finite value: it stops at the last valid
-    point and SciPy still reports success. A search that meets one is
-    therefore reported as not converged instead of trusting that message.
+    fewer evaluations than a global surrogate search.
+
+    L-BFGS-B cannot step through a non-finite value. It restores the previous
+    point and restarts, which can back off and converge, but a restart that
+    makes no progress ends with SciPy reporting success at the point where
+    the invalid value was met. After a non-finite value, a search therefore
+    counts as converged only if SciPy reports success at a valid, stationary
+    point: a finite projected gradient (so its finite-difference probes were
+    valid too) within SciPy's tolerance. Other stops keep SciPy's message
+    with a note.
     """
 
     evaluations = 0
@@ -46,6 +57,7 @@ def _local_search(
         valid_points[np.asarray(point, dtype=float).tobytes()] = valid
         if valid:
             return value
+        # NaN would leave SciPy's final value NaN; inf keeps it comparable.
         met_invalid_value = True
         return np.inf
 
@@ -59,23 +71,28 @@ def _local_search(
             options={"maxfun": max_evaluations},
         )
     point = np.asarray(result.x, dtype=float)
-    if met_invalid_value:
-        key = point.tobytes()
-        if key not in valid_points:
-            counted(point)
-        return _SearchOutcome(
-            point=point,
-            evaluations=evaluations,
-            converged=False,
-            message=(
-                "stopped early: a step reached numerically invalid noise settings"
-                if valid_points[key]
-                else "stopped at numerically invalid noise settings"
-            ),
-        )
-    return _SearchOutcome(
-        point=point,
-        evaluations=evaluations,
-        converged=bool(result.success),
-        message=str(result.message),
-    )
+    message = str(result.message)
+    if not met_invalid_value:
+        return _SearchOutcome(point, evaluations, bool(result.success), message)
+    key = point.tobytes()
+    if key not in valid_points:
+        counted(point)
+    if not valid_points[key]:
+        message = "stopped at numerically invalid noise settings"
+        return _SearchOutcome(point, evaluations, False, message)
+    if not result.success:
+        return _SearchOutcome(point, evaluations, False, f"{message}; {_INVALID_STEP}")
+    if _is_stationary(point, result.jac):
+        return _SearchOutcome(point, evaluations, True, message)
+    # SciPy reports success where a restart after the invalid value stalled.
+    return _SearchOutcome(point, evaluations, False, f"stopped early: {_INVALID_STEP}")
+
+
+def _is_stationary(point: Array, gradient: Array) -> bool:
+    """Apply SciPy's projected-gradient convergence test on the unit cube."""
+
+    gradient = np.asarray(gradient, dtype=float)
+    if not np.isfinite(gradient).all():
+        return False
+    projected = np.clip(point - gradient, 0.0, 1.0) - point
+    return float(np.max(np.abs(projected))) <= _PROJECTED_GRADIENT_TOLERANCE

@@ -141,9 +141,10 @@ Diagnostics never change the selection. The result reports:
   The check adds about 2n² objective evaluations for n free terms; disable it
   with `check_identifiability=False`.
 * **Search status.** Each local search's evaluation count, convergence flag,
-  and stopping message. A search whose step reaches numerically invalid
-  noise settings stops at the last valid point and is reported as not
-  converged.
+  and stopping message. A search that meets numerically invalid noise
+  settings backs off to the last valid point. It counts as converged only if
+  it then reaches a stationary valid point; otherwise its message notes the
+  invalid settings.
 
 `eligible` means a configuration has the required number of finite scored
 storage observations in every window, finite joint NLPD values, and no
