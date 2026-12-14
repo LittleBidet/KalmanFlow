@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from math import sqrt
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -16,6 +16,9 @@ from ._types import (
     _Pass,
     _Prepared,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 Array = np.ndarray
 
@@ -132,7 +135,7 @@ def _evaluate_candidate(
 def _score_row(
     diagnostics: dict[str, Array],
     row: int,
-    timestamp: Any,
+    timestamp: pd.Timestamp,
     finite: Array,
     innovation: Array,
     covariance: Array,

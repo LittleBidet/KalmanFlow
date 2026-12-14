@@ -34,10 +34,23 @@ from ._types import (
     _Prepared,
 )
 
+Array = np.ndarray
+
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from ._optimization import _SearchOutcome
 
-Array = np.ndarray
+    class _Optimizer(Protocol):
+        """The optional SciPy-backed search module."""
+
+        def _local_search(
+            self,
+            objective: Callable[[Array], float],
+            start: Array,
+            max_evaluations: int,
+        ) -> _SearchOutcome: ...
+
 
 _CALIBRATION_COLUMNS = (
     "joint_nis",
@@ -85,7 +98,7 @@ _PROXY_COLUMNS = (
 
 
 def _hard_validity(
-    candidate: Any,
+    candidate: _Pass,
     windows: Sequence[ValidationWindow],
     settings: NoiseEvaluationSettings,
 ) -> tuple[bool, list[str]]:
@@ -292,7 +305,7 @@ class _Candidate:
     search: _SearchOutcome | None = None  # None for the base configuration.
 
 
-def _load_optimizer() -> Any:
+def _load_optimizer() -> _Optimizer:
     # Keep filtering and frozen evaluation usable without the optimizer stack.
     try:
         from . import _optimization
@@ -471,7 +484,7 @@ def _validate_tuning_arguments(
 
 
 def _search(
-    optimizer: Any,
+    optimizer: _Optimizer,
     objective: _Objective,
     space: _ParameterSpace,
     starts: Sequence[Array],
@@ -813,7 +826,7 @@ def _proposed_config(
     selected: Mapping[str, float],
     proposed_configuration_version: str,
     *,
-    selection: Mapping[str, Any],
+    selection: Mapping[str, object],
 ) -> ReservoirConfig:
     q = np.asarray(base.q, dtype=float).copy()
     r = np.asarray(base.r, dtype=float).copy()

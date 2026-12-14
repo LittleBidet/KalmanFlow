@@ -8,10 +8,15 @@ package, whose APIs accept already-cleaned and aligned observations.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+# Inputs that pandas can turn into a Timestamp or a Timedelta.
+type TimestampInput = str | date | np.datetime64
+type DurationInput = str | float | timedelta | np.timedelta64
 
 
 @dataclass(frozen=True)
@@ -70,7 +75,7 @@ def sources_for_reservoir(project_root: Path, reservoir: str) -> ReservoirSource
     missing = [
         path
         for name, path in required.items()
-        if name != "spillway" and not path.is_file()
+        if name != "spillway" and path is not None and not path.is_file()
     ]
     if missing:
         missing_text = ", ".join(str(path) for path in missing)
@@ -136,9 +141,9 @@ def read_aquarius_series(path: Path, name: str) -> tuple[pd.Series, dict[str, ob
 def prepare_reservoir_data(
     sources: ReservoirSources,
     *,
-    start: object,
-    end: object,
-    asof_tolerance: object = "20min",
+    start: TimestampInput,
+    end: TimestampInput,
+    asof_tolerance: DurationInput = "20min",
 ) -> PreparedReservoirData:
     """Causally align storage, discharge, spillway, and upstream series.
 
@@ -245,7 +250,7 @@ def _source_paths(sources: ReservoirSources) -> dict[str, Path | None]:
     }
 
 
-def _as_utc_timestamp(value: object, label: str) -> pd.Timestamp:
+def _as_utc_timestamp(value: TimestampInput, label: str) -> pd.Timestamp:
     timestamp = pd.Timestamp(value)
     if timestamp.tzinfo is None:
         raise ValueError(f"{label} must be timezone-aware")
@@ -253,7 +258,7 @@ def _as_utc_timestamp(value: object, label: str) -> pd.Timestamp:
 
 
 def _backward_asof(
-    clock: pd.DatetimeIndex,
+    clock: pd.Index,
     source: pd.Series,
     name: str,
     tolerance: pd.Timedelta,
@@ -273,7 +278,10 @@ def _backward_asof(
 def _validate_pandas_api_frame(observations: pd.DataFrame) -> None:
     if observations.empty:
         raise ValueError("The requested window produced no observations")
-    if observations.index.tz is None:
+    if (
+        not isinstance(observations.index, pd.DatetimeIndex)
+        or observations.index.tz is None
+    ):
         raise AssertionError("pandas_api input index must be timezone-aware")
     if not observations.index.is_monotonic_increasing:
         raise AssertionError("pandas_api input index must be increasing")

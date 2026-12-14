@@ -328,7 +328,8 @@ def _pack_float(value: float) -> bytes:
 def _unpack_float(reader: _Reader) -> float:
     """Read one IEEE-754 double."""
 
-    return struct.unpack(">d", reader.read(8))[0]
+    value: float = struct.unpack(">d", reader.read(8))[0]
+    return value
 
 
 def _encode_varint(value: int) -> bytes:

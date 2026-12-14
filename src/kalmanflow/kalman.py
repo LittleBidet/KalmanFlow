@@ -607,10 +607,14 @@ def _logpdf_zero_mean(value: np.ndarray, covariance: np.ndarray) -> float:
         mahalanobis = float(value.T @ np.linalg.pinv(covariance) @ value)
 
     dimension = value.shape[0]
-    return -0.5 * (dimension * np.log(2.0 * np.pi) + logdet + mahalanobis)
+    log_likelihood: float = -0.5 * (
+        dimension * np.log(2.0 * np.pi) + logdet + mahalanobis
+    )
+    return log_likelihood
 
 
 def _symmetrize(matrix: np.ndarray) -> np.ndarray:
     """Remove tiny numerical differences between a matrix and its transpose."""
 
-    return 0.5 * (matrix + matrix.T)
+    symmetric: np.ndarray = 0.5 * (matrix + matrix.T)
+    return symmetric

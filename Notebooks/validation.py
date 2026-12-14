@@ -10,12 +10,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from datetime import date, timedelta
+from typing import Any, SupportsInt, TypedDict, cast
 
 import numpy as np
 import pandas as pd
 
 from kalmanflow.units import CFS_TO_ACRE_FEET_PER_SECOND
+
+# Inputs that pandas can turn into a Timestamp or a Timedelta.
+type TimestampInput = str | date | np.datetime64
+type DurationInput = str | float | timedelta | np.timedelta64
 
 _ESTIMATE_COLUMNS = (
     "raw_inflow",
@@ -117,7 +122,8 @@ class ValidationSettings:
     def frequency(self) -> pd.Timedelta:
         """Alias for the regular evaluation frequency."""
 
-        return self.evaluation_frequency
+        # __post_init__ stores the frequency as a pandas Timedelta.
+        return cast(pd.Timedelta, self.evaluation_frequency)
 
     @property
     def max_lag_hours(self) -> int:
@@ -184,6 +190,9 @@ def build_validation_frame(
     if settings is None:
         settings = ValidationSettings()
     source = _prepare_comparison(comparison)
+    index = source.index
+    # _prepare_comparison accepts only a DatetimeIndex.
+    assert isinstance(index, pd.DatetimeIndex)
     if "storage" not in source or "outflow" not in source:
         raise ValueError("comparison must contain 'storage' and 'outflow' columns")
 
@@ -212,10 +221,10 @@ def build_validation_frame(
         ),
         "upstream_flow": ("upstream_flow",),
     }
-    base = pd.DataFrame(index=source.index)
+    base = pd.DataFrame(index=index)
     for name, value in supplied.items():
         if value is not None:
-            base[name] = _series_on_index(value, source.index, name)
+            base[name] = _series_on_index(value, index, name)
             continue
         source_name = next((alias for alias in aliases[name] if alias in source), None)
         if source_name is not None:
@@ -225,7 +234,7 @@ def build_validation_frame(
         base["raw_inflow"] = _derive_raw_inflow(
             source["storage"],
             source["outflow"],
-            source.index,
+            index,
             flow_to_volume_per_second=settings.flow_to_volume_per_second,
         )
     if "upstream_flow" not in base:
@@ -361,6 +370,19 @@ def upstream_proxy_metrics(
     return result
 
 
+class LagCorrelationResult(TypedDict):
+    """The mapping returned by :func:`lagged_correlation`."""
+
+    zero_lag_pearson_correlation: float
+    max_correlation: float
+    maximum_correlation: float
+    best_lag_hours: int | float
+    paired_observations_at_best_lag: int
+    improvement_over_zero_lag: float
+    correlation_by_lag: pd.Series
+    paired_observations_by_lag: pd.Series
+
+
 def lagged_correlation(
     estimate: pd.Series | Iterable[float],
     upstream: pd.Series | Iterable[float],
@@ -368,7 +390,7 @@ def lagged_correlation(
     max_lag_hours: int = 48,
     minimum_paired_observations: int = 2,
     max_lag: int | None = None,
-) -> dict[str, object]:
+) -> LagCorrelationResult:
     """Measure Pearson correlation over a symmetric time-lag range.
 
     A positive lag means that the reservoir estimate responds after the
@@ -594,8 +616,8 @@ def generate_validation_outputs(
     lag_rows: list[dict[str, object]] = []
     closure_rows: list[dict[str, object]] = []
     behavior_rows: list[dict[str, object]] = []
-    lag_results: dict[str, dict[str, object]] = {}
-    train_lag_results: dict[str, dict[str, object]] = {}
+    lag_results: dict[str, LagCorrelationResult] = {}
+    train_lag_results: dict[str, LagCorrelationResult] = {}
     for name in estimate_names:
         display_name = _DISPLAY_NAMES[name]
         agreement = upstream_proxy_metrics(
@@ -780,7 +802,7 @@ def _prepare_comparison(comparison: pd.DataFrame) -> pd.DataFrame:
     if comparison.index.has_duplicates:
         raise ValueError("comparison index must not contain duplicates")
     result = comparison.copy()
-    result.index = result.index.tz_convert("UTC")
+    result.index = comparison.index.tz_convert("UTC")
     return result
 
 
@@ -833,13 +855,17 @@ def _paired_values(
             joined["upstream"].to_numpy(dtype=float),
             len(joined),
         )
-    left = np.asarray(list(estimate), dtype=float)
-    right = np.asarray(list(upstream), dtype=float)
-    if left.ndim != 1 or right.ndim != 1 or len(left) != len(right):
+    left_values = np.asarray(list(estimate), dtype=float)
+    right_values = np.asarray(list(upstream), dtype=float)
+    if (
+        left_values.ndim != 1
+        or right_values.ndim != 1
+        or len(left_values) != len(right_values)
+    ):
         raise ValueError(
             "estimate and upstream must be equal-length one-dimensional data"
         )
-    return left, right, len(left)
+    return left_values, right_values, len(left_values)
 
 
 def _lag_inputs(
@@ -856,13 +882,17 @@ def _lag_inputs(
             left.index = left.index.tz_convert("UTC")
             right.index = right.index.tz_convert("UTC")
             return left, right, True
-    left = np.asarray(list(estimate), dtype=float)
-    right = np.asarray(list(upstream), dtype=float)
-    if left.ndim != 1 or right.ndim != 1 or len(left) != len(right):
+    left_values = np.asarray(list(estimate), dtype=float)
+    right_values = np.asarray(list(upstream), dtype=float)
+    if (
+        left_values.ndim != 1
+        or right_values.ndim != 1
+        or len(left_values) != len(right_values)
+    ):
         raise ValueError(
             "estimate and upstream must be equal-length one-dimensional data"
         )
-    return left, right, False
+    return left_values, right_values, False
 
 
 def _values_at_lag(
@@ -875,6 +905,7 @@ def _values_at_lag(
     if indexed:
         assert isinstance(estimate, pd.Series)
         assert isinstance(upstream, pd.Series)
+        assert isinstance(upstream.index, pd.DatetimeIndex)
         shifted_index = upstream.index + pd.Timedelta(hours=lag)
         left = estimate.reindex(shifted_index).to_numpy(dtype=float)
         right = upstream.to_numpy(dtype=float)
@@ -894,7 +925,11 @@ def _triple_values(
     outflow: pd.Series | Iterable[float],
     frequency: pd.Timedelta,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int, np.ndarray]:
-    if all(isinstance(value, pd.Series) for value in (estimate, storage, outflow)):
+    if (
+        isinstance(estimate, pd.Series)
+        and isinstance(storage, pd.Series)
+        and isinstance(outflow, pd.Series)
+    ):
         left = _numeric_series(estimate, "estimate")
         middle = _numeric_series(storage, "storage")
         right = _numeric_series(outflow, "outflow")
@@ -970,11 +1005,12 @@ def _window(
     training: bool,
 ) -> pd.DataFrame:
     if training:
-        start, end = settings.training_start, settings.training_end
+        start, end = _window_bounds(settings, "training_start", "training_end")
     else:
-        start, end = settings.evaluation_start, settings.evaluation_end
-        if start is None and end is None and settings.training_end is not None:
-            start = settings.training_end + settings.evaluation_frequency
+        start, end = _window_bounds(settings, "evaluation_start", "evaluation_end")
+        _, training_end = _window_bounds(settings, "training_start", "training_end")
+        if start is None and end is None and training_end is not None:
+            start = training_end + settings.frequency
     if start is None and end is None:
         return frame
     mask = np.ones(len(frame), dtype=bool)
@@ -1001,7 +1037,7 @@ def _validate_bounds(
         raise ValueError(f"{start_name} must be earlier than or equal to {end_name}")
 
 
-def _positive_timedelta(value: object, *, name: str) -> pd.Timedelta:
+def _positive_timedelta(value: DurationInput, *, name: str) -> pd.Timedelta:
     try:
         result = pd.Timedelta(value)
     except (TypeError, ValueError) as error:
@@ -1011,7 +1047,7 @@ def _positive_timedelta(value: object, *, name: str) -> pd.Timedelta:
     return result
 
 
-def _utc_timestamp(value: object, name: str) -> pd.Timestamp:
+def _utc_timestamp(value: TimestampInput, name: str) -> pd.Timestamp:
     timestamp = pd.Timestamp(value)
     if timestamp.tzinfo is None:
         raise ValueError(f"{name} must be timezone-aware")
@@ -1022,7 +1058,7 @@ def _nonnegative_integer(value: object, *, name: str) -> int:
     if isinstance(value, bool):
         raise TypeError(f"{name} must be an integer")
     try:
-        result = int(value)
+        result = int(cast(SupportsInt, value))
     except (TypeError, ValueError, OverflowError) as error:
         raise TypeError(f"{name} must be an integer") from error
     if result != value:

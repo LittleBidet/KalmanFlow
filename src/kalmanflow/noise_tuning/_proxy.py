@@ -1,11 +1,15 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import pandas as pd
 
 from ._types import NoiseTuningSettings
+
+if TYPE_CHECKING:
+    from ..kalman import KalmanFilterResult
+    from ._types import _DiagnosticPlan, _Prepared
 
 Array = np.ndarray
 
@@ -36,11 +40,11 @@ def _validate_proxy(upstream_proxy: object) -> None:
 
 
 def _proxy_metrics(
-    result: Any,
-    prepared: Any,
+    result: KalmanFilterResult | None,
+    prepared: _Prepared,
     upstream_proxy: pd.Series | None,
     options: NoiseTuningSettings,
-    diagnostic_plan: Any,
+    diagnostic_plan: _DiagnosticPlan,
 ) -> dict[str, float | bool]:
     """Compare causal filtered inflow with an upstream proxy by shape only.
 

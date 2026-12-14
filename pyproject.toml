@@ -78,12 +78,13 @@ precision = 2
 show_missing = true
 
 [tool.mypy]
-files = ["src/kalmanflow"]
+files = ["src/kalmanflow", "applications", "Notebooks", "main.py"]
 python_version = "3.12"
+strict = true
 
 [[tool.mypy.overrides]]
-# SciPy ships no type information.
-module = ["scipy.*"]
+# SciPy and Plotly ship no type information.
+module = ["scipy.*", "plotly.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
