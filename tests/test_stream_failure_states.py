@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import kalmanflow.core as core
+import kalmanflow.pipeline as pipeline_module
 from kalmanflow import (
     Observation,
     OnlineFixedLagRTS,
@@ -309,6 +310,48 @@ def test_interrupt_after_the_smoother_accepts_a_step_fails_the_stream() -> None:
     assert stream.failed
     with pytest.raises(RuntimeError, match="restore"):
         stream.checkpoint()
+
+
+@pytest.mark.parametrize(
+    ("constructor", "interrupted_call"),
+    [
+        # The second call initializes the filter; the third advances it.
+        (pipeline_module._Running, 2),
+        (pipeline_module._Running, 3),
+        (pipeline_module.PipelineUpdate, 2),
+        (pipeline_module.PipelineUpdate, 3),
+    ],
+)
+def test_interrupt_after_the_smoother_changed_fails_the_stream(
+    monkeypatch: pytest.MonkeyPatch, constructor: type, interrupted_call: int
+) -> None:
+    """An interrupt after the steps were added must not look like a rejection.
+
+    Before the fix, the smoother held the new step but the phase still had the
+    previous step and timestamp, so the stream stayed usable and later
+    inflows were wrong.
+    """
+
+    stream = OnlineReservoirInflow.from_config(_config())
+    observations = _observations(4)
+    for item in observations[: interrupted_call - 1]:
+        stream.process(item)
+    real_init = constructor.__init__
+
+    def interrupt(self, *args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(constructor, "__init__", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        stream.process(observations[interrupted_call - 1])
+    monkeypatch.setattr(constructor, "__init__", real_init)
+
+    assert stream._pipeline.failed
+    assert stream.failed
+    with pytest.raises(RuntimeError, match="restore"):
+        stream.checkpoint()
+    with pytest.raises(RuntimeError, match="restore"):
+        stream.process(observations[interrupted_call])
 
 
 def test_pipeline_initialization_failure_after_first_step_is_terminal() -> None:
