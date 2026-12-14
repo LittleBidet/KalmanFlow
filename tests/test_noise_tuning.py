@@ -365,7 +365,29 @@ def test_tuner_changes_all_five_diagonal_noise_terms() -> None:
     ]
     metadata = result.selected_config.metadata
     assert metadata["calibration_method"] == "causal-innovation-maximum-likelihood"
+    assert metadata["tuned_parameters"] == tuple(_types._PARAMETER_NAMES)
     assert metadata["selection"]["selected_candidate"] in {"search-1", "search-2"}
+
+
+def test_kept_base_is_not_labelled_as_tuned(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kalmanflow.noise_tuning import _optimization
+
+    storage, discharge, windows = _inputs()
+    base = replace(_config(), metadata={"calibration_method": "manual-review"})
+
+    def stop_at_upper_corner(objective, start, max_evaluations):
+        return _optimization._SearchOutcome(
+            point=np.ones(len(start)),
+            evaluations=1,
+            converged=False,
+            message="evaluation budget reached",
+        )
+
+    monkeypatch.setattr(_optimization, "_local_search", stop_at_upper_corner)
+    metadata = _tune(storage, discharge, windows, config=base).selected_config.metadata
+    assert metadata["selection"]["selected_candidate"] == "base"
+    assert metadata["calibration_method"] == "manual-review"
+    assert metadata["tuned_parameters"] == ()
 
 
 def test_maximum_likelihood_recovers_identifiable_synthetic_noise_terms() -> None:

@@ -674,10 +674,13 @@ def _proposed_config(
     )
     r[0, 0], r[1, 1] = selected["r_storage"], selected["r_outflow"]
     metadata = dict(base.metadata)
+    # A kept base was not tuned, so it keeps its own calibration method.
+    tuned = selection["selected_candidate"] != "base"
+    if tuned:
+        metadata["calibration_method"] = "causal-innovation-maximum-likelihood"
     metadata.update(
         {
-            "calibration_method": "causal-innovation-maximum-likelihood",
-            "tuned_parameters": list(_PARAMETER_NAMES),
+            "tuned_parameters": list(_PARAMETER_NAMES) if tuned else [],
             "selected_parameters": dict(selected),
             "selection": dict(selection),
         }
