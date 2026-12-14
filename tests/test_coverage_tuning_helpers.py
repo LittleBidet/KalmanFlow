@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize
 
 from kalmanflow import (
     NoiseEvaluationSettings,
@@ -395,6 +396,217 @@ def test_local_search_reports_convergence_and_invalid_values() -> None:
     stopped = _optimization._local_search(invalid_near_start, np.full(2, 0.5), 100)
     assert not stopped.converged
     assert "numerically invalid" in stopped.message
+
+    def always_invalid(point: np.ndarray) -> float:
+        return np.inf
+
+    invalid_start = _optimization._local_search(always_invalid, np.full(2, 0.5), 100)
+    assert not invalid_start.converged
+    assert invalid_start.message == "stopped at numerically invalid noise settings"
+
+
+def test_local_search_after_an_invalid_probe_stops_at_the_last_valid_point() -> None:
+    # Here the restart after a non-finite trial step makes no progress: SciPy
+    # stays at the last valid iterate and still reports success, far from the
+    # optimum.
+    target = np.array([0.25, 0.75])
+    start = np.array([0.1, 0.5])
+
+    def invalid_beyond_target(point: np.ndarray) -> float:
+        if point[0] > target[0]:
+            return np.inf
+        return float(np.sum((point - target) ** 2))
+
+    with np.errstate(invalid="ignore"):
+        raw = minimize(
+            invalid_beyond_target, start, method="L-BFGS-B", bounds=[(0.0, 1.0)] * 2
+        )
+    assert raw.success
+    np.testing.assert_allclose(raw.x, start)
+
+    outcome = _optimization._local_search(invalid_beyond_target, start, 100)
+    assert not outcome.converged
+    np.testing.assert_allclose(outcome.point, start)
+    assert np.isfinite(invalid_beyond_target(outcome.point))
+    assert outcome.message == (
+        "stopped early: a step reached numerically invalid noise settings"
+    )
+
+
+def test_local_search_treats_nan_like_any_invalid_value() -> None:
+    target = np.array([0.25, 0.75])
+    start = np.array([0.1, 0.5])
+
+    def nan_beyond_target(point: np.ndarray) -> float:
+        if point[0] > target[0]:
+            return np.nan
+        return float(np.sum((point - target) ** 2))
+
+    outcome = _optimization._local_search(nan_beyond_target, start, 100)
+    assert not outcome.converged
+    np.testing.assert_allclose(outcome.point, start)
+    assert outcome.message == (
+        "stopped early: a step reached numerically invalid noise settings"
+    )
+    nan_start = _optimization._local_search(lambda point: np.nan, start, 100)
+    assert nan_start.message == "stopped at numerically invalid noise settings"
+
+
+def test_local_search_that_backs_off_from_an_invalid_value_can_converge() -> None:
+    # SciPy meets an invalid trial at evaluation 6, restores the previous
+    # point, restarts, and converges on the projected-gradient test.
+    target = np.array([0.29980948, 0.8394558])
+    scale = np.array([3.999, 4.592])
+    invalid: list[int] = []
+
+    def invalid_band(point: np.ndarray) -> float:
+        if 0.56024 < point[0] < 0.61024:
+            invalid.append(1)
+            return np.inf
+        return float(np.sum(scale * (point - target) ** 2))
+
+    outcome = _optimization._local_search(invalid_band, np.array([0.086, 0.1516]), 30)
+    assert invalid
+    assert outcome.converged
+    assert "PROJECTED GRADIENT" in outcome.message
+    np.testing.assert_allclose(outcome.point, target, atol=1e-6)
+
+
+def test_local_search_keeps_scipy_stop_reason_after_an_invalid_value() -> None:
+    # The first invalid value is at evaluation 7; the search then reaches the
+    # optimum but SciPy stops on the evaluation budget.
+    target = np.array([0.791, 0.705])
+    scale = np.array([3.86, 3.64])
+    invalid: list[int] = []
+
+    def invalid_band(point: np.ndarray) -> float:
+        if 0.605 < point[0] < 0.718:
+            invalid.append(1)
+            return np.inf
+        return float(np.sum(scale * (point - target) ** 2))
+
+    outcome = _optimization._local_search(invalid_band, np.array([0.83, 0.298]), 20)
+    assert invalid
+    assert not outcome.converged
+    assert outcome.message == (
+        "STOP: TOTAL NO. OF F,G EVALUATIONS EXCEEDS LIMIT; a step reached "
+        "numerically invalid noise settings"
+    )
+
+
+def test_local_search_message_follows_the_returned_point_not_scipy_fun() -> None:
+    # The start is invalid but its finite-difference probe is valid. SciPy
+    # tries a valid point, exits ABNORMAL, and returns the start with ``fun``
+    # still holding the trial point's value.
+    def invalid_left_of_half(point: np.ndarray) -> float:
+        if point[0] < 0.5:
+            return np.inf
+        return float(np.sum((point - 0.8) ** 2))
+
+    start = np.full(2, 0.5 - 5e-9)
+    with np.errstate(invalid="ignore"):
+        raw = minimize(
+            invalid_left_of_half, start, method="L-BFGS-B", bounds=[(0.0, 1.0)] * 2
+        )
+    np.testing.assert_array_equal(raw.x, start)
+    assert np.isfinite(raw.fun)
+
+    outcome = _optimization._local_search(invalid_left_of_half, start, 100)
+    np.testing.assert_array_equal(outcome.point, start)
+    assert not outcome.converged
+    assert outcome.message == "stopped at numerically invalid noise settings"
+
+
+def test_local_search_scores_a_returned_point_it_never_evaluated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unseen_point(objective, start, **options):
+        objective(start)
+        return SimpleNamespace(
+            x=np.full(len(start), 0.25), success=True, message="done", jac=None
+        )
+
+    monkeypatch.setattr(_optimization, "minimize", unseen_point)
+    seen: list[np.ndarray] = []
+
+    def invalid_at_start(point: np.ndarray) -> float:
+        seen.append(point.copy())
+        return np.inf if point[0] == 0.5 else 1.0
+
+    outcome = _optimization._local_search(invalid_at_start, np.full(2, 0.5), 100)
+    assert outcome.evaluations == 2
+    np.testing.assert_array_equal(seen[-1], np.full(2, 0.25))
+    # Its first evaluation follows the invalid one, so SciPy's success stands.
+    assert outcome.converged
+    assert outcome.message == "done"
+
+
+# Points evaluated in order: valid, invalid, valid.
+_BEFORE, _INVALID, _AFTER = (np.full(2, 0.2), np.full(2, 0.6), np.full(2, 0.4))
+
+
+@pytest.mark.parametrize(
+    ("returned", "gradient", "converged"),
+    [
+        # Reached after the invalid value: accepted whatever the gradient.
+        (_AFTER, np.array([1.0, 1.0]), True),
+        # Reached before it: accepted only if stationary.
+        (_BEFORE, np.array([5e-4, -5e-4]), True),
+        (_BEFORE, np.array([2e-3, 0.0]), False),
+        (_BEFORE, np.array([np.inf, 0.0]), False),
+    ],
+)
+def test_local_search_success_after_an_invalid_value_needs_progress_or_stationarity(
+    monkeypatch: pytest.MonkeyPatch,
+    returned: np.ndarray,
+    gradient: np.ndarray,
+    converged: bool,
+) -> None:
+    def scripted(objective, start, **options):
+        for point in (_BEFORE, _INVALID, _AFTER):
+            objective(point.copy())
+        return SimpleNamespace(
+            x=returned.copy(), success=True, message="CONVERGENCE", jac=gradient
+        )
+
+    monkeypatch.setattr(_optimization, "minimize", scripted)
+    outcome = _optimization._local_search(
+        lambda point: np.inf if point[0] == 0.6 else 1.0, _BEFORE, 100
+    )
+    assert outcome.evaluations == 3
+    assert outcome.converged is converged
+    assert outcome.message == (
+        "CONVERGENCE"
+        if converged
+        else "stopped early: a step reached numerically invalid noise settings"
+    )
+
+
+def test_local_search_converges_past_an_invalid_band_on_a_noisy_objective() -> None:
+    # Round-off-like noise makes SciPy stop on its relative-reduction test on
+    # some platforms, with a projected gradient near 6e-5; on others it stops
+    # on the projected-gradient test. Either way the search reached the
+    # optimum after the invalid band and has converged.
+    target = np.array([0.70491, 0.51136])
+    scale = np.array([2.513, 2.679])
+    invalid: list[int] = []
+
+    def noisy(point: np.ndarray) -> float:
+        if 0.51525 < point[0] < 0.56013:
+            invalid.append(1)
+            return np.inf
+        offset = point - target
+        return float(
+            np.sum(scale * np.log(np.cosh(3.0 * offset)))
+            + 0.3 * np.sum(offset**4)
+            + 1e-12 * np.sin(1e10 * point[0] + 3e9 * point[1])
+        )
+
+    outcome = _optimization._local_search(noisy, np.array([0.0333, 0.8443]), 200)
+    assert invalid
+    assert outcome.converged
+    assert outcome.message.startswith("CONVERGENCE")
+    np.testing.assert_allclose(outcome.point, target, atol=1e-4)
 
 
 def test_a_recentred_r_storage_edge_equal_to_the_base_is_not_a_cap() -> None:
