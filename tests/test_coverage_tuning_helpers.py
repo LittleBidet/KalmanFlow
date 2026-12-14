@@ -684,7 +684,28 @@ def test_identifiability_report_treats_infinite_curvature_as_unknown() -> None:
     )
     assert warnings[0].startswith("q_inflow could not be checked")
     assert not any("poorly identified" in warning for warning in warnings)
-    assert any("not strictly convex" in warning for warning in warnings)
+    assert not any("not strictly convex" in warning for warning in warnings)
+    assert any("correlations are unavailable" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("cross", [np.nan, np.inf])
+def test_identifiability_report_names_a_failed_cross_probe(cross: float) -> None:
+    # A cross probe can fail the validity checks while every single-term probe
+    # passes; the off-diagonal entry is then NaN (inf - inf) or infinite.
+    names = ["q_storage", "q_inflow", "r_storage"]
+    hessian = np.diag([50.0, 80.0, 60.0])
+    hessian[1, 2] = hessian[2, 1] = cross
+    frame, warnings = _identifiability._identifiability_report(hessian, names)
+    assert frame.loc["q_inflow", "log_standard_error"] == pytest.approx(
+        1.0 / np.sqrt(80.0)
+    )
+    assert frame[names].isna().all().all()
+    assert warnings[0].startswith(
+        "the correlation of q_inflow and r_storage could not be checked"
+    )
+    assert len(warnings) == 2
+    assert "correlations are unavailable" in warnings[1]
+    assert not any("not strictly convex" in warning for warning in warnings)
 
 
 def test_log_space_hessian_matches_a_known_quadratic() -> None:

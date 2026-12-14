@@ -94,9 +94,9 @@ def _identifiability_report(
         ]
     else:
         # Without a positive-definite information matrix only each term's own
-        # curvature is usable, and correlations are unavailable. Infinite
-        # curvature comes from a probe that failed the validity checks, so it
-        # says nothing about how well the term is identified.
+        # curvature is usable, and correlations are unavailable. A non-finite
+        # entry comes from a probe that failed the validity checks, so it says
+        # nothing about convexity or about how well the term is identified.
         diagonal = np.diag(information)
         with np.errstate(divide="ignore", invalid="ignore"):
             log_standard_error = np.where(
@@ -104,9 +104,9 @@ def _identifiability_report(
                 np.nan,
                 np.where(diagonal > 0.0, 1.0 / np.sqrt(diagonal), np.inf),
             )
-        warnings.append(
-            "the objective is not strictly convex at the selected optimum, so "
-            "parameter correlations are unavailable"
+        reason = (
+            f"a step of {_LOG_STEP:g} in log space reached noise settings that "
+            "fail the validity checks"
         )
         unknown = [
             name
@@ -114,11 +114,25 @@ def _identifiability_report(
             if not np.isfinite(curvature)
         ]
         if unknown:
-            warnings.insert(
-                0,
-                f"{', '.join(unknown)} could not be checked: a step of "
-                f"{_LOG_STEP:g} in log space reached noise settings that fail "
-                "the validity checks",
+            warnings.append(f"{', '.join(unknown)} could not be checked: {reason}")
+        # A pair with an unmeasured term is already covered by that term.
+        warnings += [
+            f"the correlation of {names[i]} and {names[j]} could not be checked: "
+            f"{reason}"
+            for i, j in combinations(range(len(names)), 2)
+            if np.isfinite(diagonal[i])
+            and np.isfinite(diagonal[j])
+            and not np.isfinite(information[i, j])
+        ]
+        if np.isfinite(information).all():
+            warnings.append(
+                "the objective is not strictly convex at the selected optimum, "
+                "so parameter correlations are unavailable"
+            )
+        else:
+            warnings.append(
+                "parameter correlations are unavailable because some curvature "
+                "could not be measured"
             )
     frame.insert(1, "log_standard_error", log_standard_error)
     poorly_identified = [
