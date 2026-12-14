@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from math import sqrt
@@ -159,10 +160,13 @@ class _Objective:
     per observed component, so minimizing it is maximum-likelihood
     estimation. Scores and total negative log-likelihoods are cached, so
     finite-difference steps and the identifiability check never refilter the
-    same parameters. The full passes of the latest point and of the best
-    point since :meth:`start_search` are kept too, so a search's optimum
-    needs no extra pass for its diagnostics. A parameter set that fails the
-    hard validity checks scores ``inf``.
+    same parameters. The full passes of the last few new points (enough for
+    an L-BFGS-B iterate and its finite-difference probes) and of the best
+    point since :meth:`start_search` are kept too, so a converged search's
+    optimum needs no extra pass for its diagnostics. Passes returned by
+    :meth:`evaluate` are kept for reuse, so searches that reach the same
+    optimum share one pass. A parameter set that fails the hard validity
+    checks scores ``inf``.
     """
 
     def __init__(
@@ -181,8 +185,12 @@ class _Objective:
         self.progress = progress
         self._scores: dict[tuple[float, ...], float] = {}
         self._totals: dict[tuple[float, ...], float] = {}
-        self._latest: tuple[tuple[float, ...], _Pass] | None = None
+        # An iterate plus one forward-difference probe per term.
+        self._recent: deque[tuple[tuple[float, ...], _Pass]] = deque(
+            maxlen=len(_PARAMETER_NAMES) + 1
+        )
         self._best: tuple[tuple[float, ...], _Pass] | None = None
+        self._evaluated: dict[tuple[float, ...], _Pass] = {}
 
     def start_search(self) -> None:
         """Forget the best pass so far, so the next search keeps its own."""
@@ -193,10 +201,14 @@ class _Objective:
         """Return the full diagnostics of ``parameters``, filtering if needed."""
 
         key = self._cached(parameters)
-        for kept in (self._latest, self._best):
-            if kept is not None and kept[0] == key:
-                return kept[1]
-        return self._filter(parameters)
+        if key not in self._evaluated:
+            kept = dict(self._recent)
+            if self._best is not None:
+                kept[self._best[0]] = self._best[1]
+            self._evaluated[key] = (
+                kept[key] if key in kept else self._filter(parameters)
+            )
+        return self._evaluated[key]
 
     def _filter(self, parameters: Mapping[str, float]) -> _Pass:
         """Run one causal filtering pass."""
@@ -255,7 +267,7 @@ class _Objective:
             result = self._filter(parameters)
             self._scores[key] = self.score(result)
             self._totals[key] = self.total_negative_log_likelihood(result)
-            self._latest = (key, result)
+            self._recent.append((key, result))
             if self._best is None or self._scores[key] < self._scores[self._best[0]]:
                 self._best = (key, result)
         return key

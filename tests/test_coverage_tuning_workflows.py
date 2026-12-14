@@ -176,6 +176,19 @@ def test_tuner_filters_each_parameter_set_once(
     assert len(filtered) == len(set(filtered))
 
 
+def test_converged_searches_reuse_the_optimum_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # After its last iterate L-BFGS-B evaluates finite-difference probes, one
+    # of which can score a hair below the optimum it returns.
+    filtered = _record_filtering(monkeypatch)
+    tuning = NoiseTuningSettings(max_evaluations_per_search=200)
+    result = tune_inflow_noise(**_tune_kwargs(search=tuning))  # type: ignore[arg-type]
+    searches = result.candidate_summary.query("candidate != 'base'")
+    assert searches["converged"].all()
+    assert len(filtered) == len(set(filtered))
+
+
 def test_tuner_refilters_an_optimum_that_is_neither_latest_nor_best(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -188,9 +201,11 @@ def test_tuner_refilters_an_optimum_that_is_neither_latest_nor_best(
         worse, better = start.copy(), start.copy()
         worse[2], better[2] = 1.0, 0.0
         assert objective(better) < objective(worse)
-        objective(better + 0.01)
-        returned.append(filtered[-2])
-        return _optimization._SearchOutcome(worse, 3, True, "")
+        returned.append(filtered[-1])
+        # Enough later points to push the returned one out of the kept passes.
+        for step in range(1, len(_types._PARAMETER_NAMES) + 2):
+            objective(np.clip(better + 0.01 * step, 0.0, 1.0))
+        return _optimization._SearchOutcome(worse, 8, True, "")
 
     monkeypatch.setattr(_optimization, "_local_search", return_an_earlier_point)
     tuning = NoiseTuningSettings(max_evaluations_per_search=10, local_searches=1)
