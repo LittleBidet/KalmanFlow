@@ -359,6 +359,7 @@ def tune_inflow_noise(
             else []
         ),
         *_selection_warnings(selected, space, len(windows)),
+        *_kept_base_r_storage_warnings(selected, space, r_storage_estimate),
         *(
             f"calibration: {warning}"
             for warning in _diagnostics._calibration_warnings(
@@ -605,6 +606,31 @@ def _selection_warnings(
             "fewer than five validation windows are available; uncertainty is weak"
         )
     return warnings
+
+
+def _kept_base_r_storage_warnings(
+    selected: _Candidate, space: _ParameterSpace, r_storage_estimate: float
+) -> list[str]:
+    """Warn when a kept base contradicts the storage-noise estimate.
+
+    The base competes without being held to the estimate-centred
+    ``r_storage`` range that bounds every search.
+    """
+
+    if selected.search is not None or not (
+        np.isfinite(r_storage_estimate) and r_storage_estimate > 0.0
+    ):
+        return []
+    axis = _PARAMETER_NAMES.index("r_storage")
+    low, high = space.lows[axis], space.highs[axis]
+    value = selected.parameters["r_storage"]
+    if low <= value <= high:
+        return []
+    return [
+        f"the kept base r_storage of {value:.4g} is outside {low:.4g} to "
+        f"{high:.4g}, the range searched around the storage-noise estimate of "
+        f"{r_storage_estimate:.4g}"
+    ]
 
 
 def _window_frame(

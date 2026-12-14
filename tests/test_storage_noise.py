@@ -200,7 +200,7 @@ def _config(r_storage: float = 0.25) -> ReservoirConfig:
     )
 
 
-def _tune(storage: pd.Series, **tuning: object):
+def _tune(storage: pd.Series, *, base_r_storage: float = 0.25, **tuning: object):
     index = storage.index
     thirds = np.array_split(np.arange(len(index)), 3)
     windows = tuple(
@@ -214,7 +214,7 @@ def _tune(storage: pd.Series, **tuning: object):
     return tune_inflow_noise(
         storage,
         pd.Series(4.0, index=index),
-        _config(),
+        _config(base_r_storage),
         [2.0, 5.0],
         windows,
         settings=NoiseEvaluationSettings(warmup=timedelta(0)),
@@ -240,6 +240,35 @@ def test_tuner_centers_r_storage_bounds_on_the_data_estimate() -> None:
         "all",
     ]
     assert not any("could not be estimated" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize(("base_r_storage", "warns"), [(0.25, True), (4.0, False)])
+def test_kept_base_r_storage_is_compared_with_the_data_estimate(
+    monkeypatch: pytest.MonkeyPatch, base_r_storage: float, warns: bool
+) -> None:
+    from kalmanflow.noise_tuning import _optimization
+
+    def stop_at_upper_corner(objective, start, max_evaluations):
+        return _optimization._SearchOutcome(
+            point=np.ones(len(start)),
+            evaluations=1,
+            converged=False,
+            message="evaluation budget reached",
+        )
+
+    monkeypatch.setattr(_optimization, "_local_search", stop_at_upper_corner)
+    result = _tune(_noisy_storage(count=600), base_r_storage=base_r_storage)
+    estimate = result.selected_config.metadata["selection"]["r_storage_estimate"]
+    assert result.selected_config.metadata["selection"]["selected_candidate"] == "base"
+    messages = [w for w in result.warnings if "storage-noise estimate" in w]
+    if warns:
+        assert messages == [
+            f"the kept base r_storage of {base_r_storage:.4g} is outside "
+            f"{estimate / 2:.4g} to {estimate * 2:.4g}, the range searched around "
+            f"the storage-noise estimate of {estimate:.4g}"
+        ]
+    else:
+        assert messages == []
 
 
 def test_tuner_rejects_a_window_named_all_before_filtering() -> None:
