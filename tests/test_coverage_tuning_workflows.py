@@ -5,6 +5,7 @@ import sys
 from collections.abc import Iterator
 from datetime import timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -286,6 +287,67 @@ def test_identifiability_is_skipped_when_every_term_is_at_a_bound(
     )
     assert result.identifiability.empty
     assert not any("identified" in warning for warning in result.warnings)
+
+
+def _keep_the_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    def search_to_upper_corner(
+        objective: object, start: np.ndarray, max_evaluations: int
+    ) -> _optimization._SearchOutcome:
+        # The upper corner scores worse than the base here.
+        return _optimization._SearchOutcome(np.ones(5), 1, False, "corner")
+
+    monkeypatch.setattr(_optimization, "_local_search", search_to_upper_corner)
+
+
+@pytest.mark.parametrize("above_tolerance", [False, True])
+def test_kept_base_is_checked_up_to_the_stationarity_tolerance(
+    monkeypatch: pytest.MonkeyPatch, above_tolerance: bool
+) -> None:
+    _keep_the_base(monkeypatch)
+    tolerance = _workflows._STATIONARITY_TOLERANCE
+    gap = np.nextafter(tolerance, np.inf) if above_tolerance else tolerance
+    monkeypatch.setattr(_workflows, "_projected_gradient_norm", lambda *_: gap)
+    result = tune_inflow_noise(**_tune_kwargs())  # type: ignore[arg-type]
+    assert result.candidate_summary.query("selected")["candidate"].item() == "base"
+    assert result.identifiability.empty is above_tolerance
+    skipped = [w for w in result.warnings if "not a likelihood optimum" in w]
+    assert len(skipped) == int(above_tolerance)
+
+
+class _LinearObjective:
+    """An objective linear in the searches' unit-cube coordinates."""
+
+    def __init__(self, space: Any, slopes: np.ndarray, *, fail: bool = False) -> None:
+        self.space, self.slopes, self.fail = space, slopes, fail
+
+    def score(self, result: object) -> float:
+        return float(self.slopes @ np.clip(self.space.encode(self.space.base), 0, 1))
+
+    def __call__(self, parameters: dict[str, float]) -> float:
+        # A failing objective scores every probe as invalid.
+        point = self.space.encode(parameters)
+        return np.inf if self.fail else float(self.slopes @ point)
+
+
+def test_projected_gradient_follows_lbfgsb_bound_projection() -> None:
+    from kalmanflow.noise_tuning._parameters import _ParameterSpace
+
+    # Default bounds put q_storage and r_storage on their upper bound.
+    space = _ParameterSpace.from_settings(_config(), NoiseTuningSettings())
+    base = _workflows._Candidate("base", dict(space.base), None)  # type: ignore[arg-type]
+    gradient_norm = _workflows._projected_gradient_norm
+
+    # Pushing past an upper bound is projected away; pulling inward is not.
+    pushing = np.array([-2.0, 1e-4, -3e-4, 5e-4, 0.0])
+    norm = gradient_norm(_LinearObjective(space, pushing), space, base)  # type: ignore[arg-type]
+    assert norm == pytest.approx(5e-4, rel=1e-4)
+    # An interior component is capped at the distance to the bound it points to.
+    steep = np.array([0.0, 0.0, 2.0, 0.0, 0.0])
+    norm = gradient_norm(_LinearObjective(space, steep), space, base)  # type: ignore[arg-type]
+    assert norm == pytest.approx(0.5)
+    # A probe that fails the validity checks makes the base non-stationary.
+    failing = _LinearObjective(space, pushing, fail=True)
+    assert gradient_norm(failing, space, base) == np.inf  # type: ignore[arg-type]
 
 
 def test_improvement_is_unknown_when_the_base_fails_validity() -> None:

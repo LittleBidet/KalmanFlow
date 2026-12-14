@@ -142,7 +142,10 @@ Diagnostics never change the selection. The result reports:
   measured because a nearby step failed the validity checks; its standard
   error is NaN. The standard errors assume a correct Gaussian model.
   The check adds about 2n² objective evaluations for n free terms; disable it
-  with `check_identifiability=False`.
+  with `check_identifiability=False`. When the base terms are kept, the
+  check runs only if they are a stationary point of the objective within
+  the search bounds, which costs one more filtering pass per tuned term;
+  otherwise the table is empty and a warning says why.
 * **Search status.** Each local search's evaluation count, convergence flag,
   and stopping message.
 

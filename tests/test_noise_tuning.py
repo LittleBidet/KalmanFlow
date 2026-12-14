@@ -422,7 +422,12 @@ def test_maximum_likelihood_recovers_identifiable_synthetic_noise_terms() -> Non
 
 
 def test_identifiability_does_not_depend_on_window_weights() -> None:
-    from kalmanflow.noise_tuning import _parameters, _preparation, _workflows
+    from kalmanflow.noise_tuning import (
+        _optimization,
+        _parameters,
+        _preparation,
+        _workflows,
+    )
 
     storage, discharge, _ = _inputs(40)
     index = storage.index
@@ -446,7 +451,10 @@ def test_identifiability_does_not_depend_on_window_weights() -> None:
             prepared, windows, settings, plan, _workflows._ProgressReporter(None, 1)
         )
         selected = _workflows._Candidate(
-            "search-1", dict(space.base), objective.evaluate(space.base)
+            "search-1",
+            dict(space.base),
+            objective.evaluate(space.base),
+            _optimization._SearchOutcome(space.encode(space.base), 1, True, ""),
         )
         frame, _ = _workflows._check_identifiability(objective, space, selected)
         errors.append(frame["log_standard_error"].to_numpy())
@@ -591,6 +599,72 @@ def test_base_is_kept_when_every_search_stops_at_worse_settings(
     assert result.window_diagnostics["candidate"].tolist() == ["base"] * len(windows)
     assert not any("did not converge" in w for w in result.warnings)
     assert not any("not clearly better" in w for w in result.warnings)
+    # This base is far from an optimum, so its curvature is not reported.
+    assert result.identifiability.empty
+    assert any("not a likelihood optimum" in w for w in result.warnings)
+    assert not any("poorly identified" in w for w in result.warnings)
+    assert not any("confounded" in w for w in result.warnings)
+
+
+def test_retuned_optimum_kept_as_base_still_reports_identifiability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kalmanflow.noise_tuning import _optimization
+
+    base, storage, discharge, windows = _synthetic_config_and_observations()
+    seeds = (6.0, 12.0, 24.0)
+    settings = NoiseEvaluationSettings(
+        warmup=timedelta(0), min_scored_storage_observations=10
+    )
+    tuning = NoiseTuningSettings(max_evaluations_per_search=200)
+    first = _tune(
+        storage,
+        discharge,
+        windows,
+        config=base,
+        seeds=seeds,
+        settings=settings,
+        tuning_settings=tuning,
+    )
+    assert first.candidate_summary.query("selected")["converged"].item()
+
+    def stop_at_upper_corner(objective, start, max_evaluations):
+        return _optimization._SearchOutcome(
+            point=np.ones(len(start)),
+            evaluations=1,
+            converged=False,
+            message="evaluation budget reached",
+        )
+
+    monkeypatch.setattr(_optimization, "_local_search", stop_at_upper_corner)
+    updates: list[NoiseTuningProgress] = []
+    again = tune_inflow_noise(
+        storage,
+        discharge,
+        first.selected_config,
+        seeds,
+        windows,
+        settings=settings,
+        tuning_settings=tuning,
+        proposed_configuration_version="config-v3",
+        progress=updates.append,
+    )
+    assert again.candidate_summary.query("selected")["candidate"].item() == "base"
+    assert not again.identifiability.empty
+    assert any("poorly identified" in w for w in again.warnings)
+    assert not any("not checked" in w for w in again.warnings)
+    shared = again.identifiability.index.intersection(first.identifiability.index)
+    np.testing.assert_allclose(
+        again.identifiability.loc[shared, "log_standard_error"],
+        first.identifiability.loc[shared, "log_standard_error"],
+        rtol=0.05,
+    )
+    # The phase limit covers one gradient probe per term plus the Hessian.
+    phase = [u for u in updates if u.phase == "identifiability"]
+    free = len(again.identifiability)
+    assert phase[0].evaluation_limit == len(_types._PARAMETER_NAMES) + 2 * free**2 + 1
+    assert 0 < phase[-1].evaluations <= phase[0].evaluation_limit
+    assert {u.phase_count for u in updates} == {4}
 
 
 def test_search_is_reproducible() -> None:
