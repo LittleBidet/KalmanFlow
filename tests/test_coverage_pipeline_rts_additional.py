@@ -340,7 +340,7 @@ def test_pipeline_add_step_detects_inconsistent_finalized_outputs() -> None:
     modern.add_step = lambda step: (object(),)
     pipeline = _pipeline(modern)
     with pytest.raises(RuntimeError, match="inconsistent with its outputs"):
-        pipeline._add_steps(((_Step(START), _observation(0)),))
+        pipeline._add_steps(((_Step(START), _observation(0)),), anchor=None)
     assert pipeline.failed
 
 

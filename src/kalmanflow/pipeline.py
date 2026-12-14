@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import IntEnum
@@ -294,17 +293,9 @@ class OnlineInflowPipeline[FilterStep: _Timestamped, SmoothedState]:
             storage=storage,
             discharge=discharge,
         )
-        finalized, anchor = self._add_steps(
-            ((step, Observation(timestamp, storage, discharge)),)
-        )
-        self._phase = _Running(
-            last_step=step,
-            anchor=phase.anchor if anchor is None else anchor,
-            last_input_timestamp=timestamp,
-        )
-        return PipelineUpdate(
-            smoothed_states=finalized,
-            filtered_states=(step,),
+        return self._add_steps(
+            ((step, Observation(timestamp, storage, discharge)),),
+            anchor=phase.anchor,
         )
 
     def provisional_states(self) -> tuple[SmoothedState, ...]:
@@ -570,33 +561,27 @@ class OnlineInflowPipeline[FilterStep: _Timestamped, SmoothedState]:
         if len(steps) != 2:
             raise ValueError("backend.initialize must return exactly two filter steps")
 
-        finalized, anchor = self._add_steps(((steps[0], first), (steps[1], second)))
-        self._phase = _Running(
-            last_step=steps[1],
-            anchor=anchor,
-            last_input_timestamp=timestamp,
-        )
-        return PipelineUpdate(
-            smoothed_states=finalized,
-            filtered_states=steps,
-        )
+        return self._add_steps(((steps[0], first), (steps[1], second)), anchor=None)
 
     def _add_steps(
         self,
-        steps: Iterable[tuple[FilterStep, Observation]],
-    ) -> tuple[tuple[SmoothedState, ...], FilterStep | None]:
-        """Add filter steps, keeping only the raw data needed for replay.
+        steps: tuple[tuple[FilterStep, Observation], ...],
+        *,
+        anchor: FilterStep | None,
+    ) -> PipelineUpdate[FilterStep, SmoothedState]:
+        """Add filter steps, move to the running phase, and return the update.
 
-        Returns the newly finalized states and the last step they finalized,
-        if any. Once the smoother has accepted a step, a later failure cannot
-        be undone, so the pipeline moves to its failed phase. An ordinary
-        exception from ``add_step`` leaves the smoother unchanged, but an
-        interrupt such as ``KeyboardInterrupt`` can arrive after the smoother
+        ``anchor`` is the current filter anchor, kept unless the smoother
+        finalizes a newer step. Only the raw data needed for replay is kept.
+        Once the smoother has accepted a step, a later failure cannot be
+        undone, so the pipeline moves to its failed phase; that includes
+        failures while recording the new phase or building the update. An
+        ordinary exception from ``add_step`` leaves the smoother unchanged, but
+        an interrupt such as ``KeyboardInterrupt`` can arrive after the smoother
         changed and before ``accepted`` is set, so it also fails the pipeline.
         """
 
         finalized: list[SmoothedState] = []
-        anchor: FilterStep | None = None
         accepted = False
         try:
             for step, observation in steps:
@@ -612,11 +597,21 @@ class OnlineInflowPipeline[FilterStep: _Timestamped, SmoothedState]:
                     anchor = released_steps[-1]
                     del self._unfinished_observations[: len(released_steps)]
                 finalized.extend(released)
+            last_step, last_observation = steps[-1]
+            self._phase = _Running(
+                last_step=last_step,
+                anchor=anchor,
+                last_input_timestamp=last_observation.timestamp,
+            )
+            update = PipelineUpdate(
+                smoothed_states=tuple(finalized),
+                filtered_states=tuple(step for step, _ in steps),
+            )
         except BaseException as error:
             if accepted or not isinstance(error, Exception):
                 self._phase = _Failed()
             raise
-        return tuple(finalized), anchor
+        return update
 
     def _active_steps(self) -> tuple[FilterStep, ...]:
         """Read active forward-filter steps in timestamp order."""
