@@ -52,6 +52,7 @@ notebook = [
 
 [tool.uv.build-backend]
 source-include = [
+    "CHANGELOG.md",
     "Documentation/**",
 ]
 source-exclude = [
