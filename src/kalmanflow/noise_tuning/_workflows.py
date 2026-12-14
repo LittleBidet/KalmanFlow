@@ -554,20 +554,25 @@ def _check_identifiability(
             "outside the search bounds"
         ]
     # A central-difference Hessian over n terms needs 2n² points plus the
-    # center; checking a kept base adds one gradient probe per tuned term.
+    # center; checking a kept base adds one gradient probe per tuned term and
+    # possibly a center.
     objective.progress.start_phase(
         "identifiability",
-        2 * len(free) ** 2 + 1 + (len(_PARAMETER_NAMES) if is_base else 0),
+        2 * len(free) ** 2 + 1 + (len(_PARAMETER_NAMES) + 1 if is_base else 0),
         proposable=False,
     )
     if is_base:
-        gap = _projected_gradient_norm(objective, space, selected)
+        gap, capped = _stationarity(objective, space, selected)
         if gap > _STATIONARITY_TOLERANCE:
             return pd.DataFrame(), [
                 "identifiability was not checked because the kept base terms are "
                 f"not a likelihood optimum (projected gradient {gap:.3g}, "
                 f"tolerance {_STATIONARITY_TOLERANCE:g})"
             ]
+        # A term still falling toward a nearby bound is treated as on it.
+        free = [name for name in free if name not in capped]
+        if not free:
+            return pd.DataFrame(), []
     hessian = _identifiability._log_space_hessian(
         objective.total, selected.parameters, free
     )
@@ -579,21 +584,28 @@ def _inside_search_box(space: _ParameterSpace, parameters: Mapping[str, float]) 
     return bool(np.all(np.abs(point - np.clip(point, 0.0, 1.0)) <= _BOUND_SLACK))
 
 
-def _projected_gradient_norm(
+def _stationarity(
     objective: _Objective, space: _ParameterSpace, candidate: _Candidate
-) -> float:
-    """Return the largest projected-gradient component of the objective.
+) -> tuple[float, tuple[str, ...]]:
+    """Return the largest projected-gradient component and the capped terms.
 
     The gradient is taken as the local searches see it: by forward
     differences in their unit-cube coordinates, stepping backward from an
-    upper bound, and projected onto the box as L-BFGS-B projects it. The
-    candidate's own pass supplies the center, so this costs one filtering
-    pass per tuned term. A probe that fails the validity checks makes the
-    result infinite.
+    upper bound, and projected onto the box as L-BFGS-B projects it, which
+    caps a component pointing at a bound by the distance to it. Those terms
+    are returned, because their likelihood keeps falling toward the bound.
+    The candidate's own pass supplies the center unless clipping into the
+    box moved it, so this costs one filtering pass per tuned term. A probe
+    that fails the validity checks makes the largest component infinite.
     """
 
-    point = np.clip(space.encode(candidate.parameters), 0.0, 1.0)
-    center = objective.score(candidate.result)
+    encoded = space.encode(candidate.parameters)
+    point = np.clip(encoded, 0.0, 1.0)
+    center = (
+        objective.score(candidate.result)
+        if np.array_equal(point, encoded)
+        else objective(space.decode(point))
+    )
     gradient = np.empty(len(point))
     for axis, value in enumerate(point):
         step = _GRADIENT_STEP if value + _GRADIENT_STEP <= 1.0 else -_GRADIENT_STEP
@@ -601,11 +613,16 @@ def _projected_gradient_norm(
         probe[axis] += step
         gradient[axis] = (objective(space.decode(probe)) - center) / step
     if not np.isfinite(gradient).all():
-        return np.inf
+        return np.inf, ()
     projected = np.where(
         gradient < 0.0, np.maximum(point - 1.0, gradient), np.minimum(point, gradient)
     )
-    return float(np.max(np.abs(projected)))
+    capped = tuple(
+        name
+        for name, value, raw in zip(_PARAMETER_NAMES, projected, gradient, strict=True)
+        if value != raw
+    )
+    return float(np.max(np.abs(projected))), capped
 
 
 def _candidate_row(

@@ -306,7 +306,7 @@ def test_kept_base_is_checked_up_to_the_stationarity_tolerance(
     _keep_the_base(monkeypatch)
     tolerance = _workflows._STATIONARITY_TOLERANCE
     gap = np.nextafter(tolerance, np.inf) if above_tolerance else tolerance
-    monkeypatch.setattr(_workflows, "_projected_gradient_norm", lambda *_: gap)
+    monkeypatch.setattr(_workflows, "_stationarity", lambda *_: (gap, ()))
     result = tune_inflow_noise(**_tune_kwargs())  # type: ignore[arg-type]
     assert result.candidate_summary.query("selected")["candidate"].item() == "base"
     assert result.identifiability.empty is above_tolerance
@@ -314,14 +314,33 @@ def test_kept_base_is_checked_up_to_the_stationarity_tolerance(
     assert len(skipped) == int(above_tolerance)
 
 
+@pytest.mark.parametrize(
+    "capped", [("q_inflow",), ("q_inflow", "q_outflow", "r_outflow")]
+)
+def test_kept_base_terms_falling_toward_a_bound_are_not_reported(
+    monkeypatch: pytest.MonkeyPatch, capped: tuple[str, ...]
+) -> None:
+    # q_storage and r_storage sit on their bounds; the other three are free.
+    _keep_the_base(monkeypatch)
+    monkeypatch.setattr(_workflows, "_stationarity", lambda *_: (4e-4, capped))
+    result = tune_inflow_noise(**_tune_kwargs())  # type: ignore[arg-type]
+    reported = set(result.identifiability.index)
+    assert reported == {"q_inflow", "q_outflow", "r_outflow"} - set(capped)
+    assert not any("not checked" in w for w in result.warnings)
+
+
 class _LinearObjective:
-    """An objective linear in the searches' unit-cube coordinates."""
+    """An objective linear in the searches' unit-cube coordinates.
+
+    Like the real one, its center score comes from the base's own pass, at
+    the base's unclipped coordinates.
+    """
 
     def __init__(self, space: Any, slopes: np.ndarray, *, fail: bool = False) -> None:
         self.space, self.slopes, self.fail = space, slopes, fail
 
     def score(self, result: object) -> float:
-        return float(self.slopes @ np.clip(self.space.encode(self.space.base), 0, 1))
+        return float(self.slopes @ self.space.encode(self.space.base))
 
     def __call__(self, parameters: dict[str, float]) -> float:
         # A failing objective scores every probe as invalid.
@@ -329,25 +348,65 @@ class _LinearObjective:
         return np.inf if self.fail else float(self.slopes @ point)
 
 
+def _space_with_base_r_storage_at(coordinate: float) -> Any:
+    from kalmanflow.noise_tuning._parameters import _ParameterSpace
+
+    # With factor 2 the r_storage box is [center / 2, 2 * center].
+    center = 0.5 * 4.0 ** (-coordinate)
+    space = _ParameterSpace.from_settings(
+        _config(), NoiseTuningSettings(), r_storage_center=center
+    )
+    assert space.encode(space.base)[3] == pytest.approx(coordinate, abs=1e-12)
+    return space
+
+
+def _stationarity(objective: _LinearObjective) -> tuple[float, tuple[str, ...]]:
+    space = objective.space
+    base = _workflows._Candidate("base", dict(space.base), None)  # type: ignore[arg-type]
+    return _workflows._stationarity(objective, space, base)  # type: ignore[arg-type]
+
+
 def test_projected_gradient_follows_lbfgsb_bound_projection() -> None:
     from kalmanflow.noise_tuning._parameters import _ParameterSpace
 
     # Default bounds put q_storage and r_storage on their upper bound.
     space = _ParameterSpace.from_settings(_config(), NoiseTuningSettings())
-    base = _workflows._Candidate("base", dict(space.base), None)  # type: ignore[arg-type]
-    gradient_norm = _workflows._projected_gradient_norm
 
     # Pushing past an upper bound is projected away; pulling inward is not.
     pushing = np.array([-2.0, 1e-4, -3e-4, 5e-4, 0.0])
-    norm = gradient_norm(_LinearObjective(space, pushing), space, base)  # type: ignore[arg-type]
+    norm, capped = _stationarity(_LinearObjective(space, pushing))
     assert norm == pytest.approx(5e-4, rel=1e-4)
+    assert capped == ("q_storage",)
     # An interior component is capped at the distance to the bound it points to.
     steep = np.array([0.0, 0.0, 2.0, 0.0, 0.0])
-    norm = gradient_norm(_LinearObjective(space, steep), space, base)  # type: ignore[arg-type]
+    norm, capped = _stationarity(_LinearObjective(space, steep))
     assert norm == pytest.approx(0.5)
+    assert capped == ("q_outflow",)
     # A probe that fails the validity checks makes the base non-stationary.
-    failing = _LinearObjective(space, pushing, fail=True)
-    assert gradient_norm(failing, space, base) == np.inf  # type: ignore[arg-type]
+    assert _stationarity(_LinearObjective(space, pushing, fail=True)) == (np.inf, ())
+
+
+def test_a_term_falling_toward_a_nearby_bound_passes_but_is_capped() -> None:
+    # r_storage is 4e-4 inside its upper bound and its likelihood falls toward
+    # it, so the projected component is small but the term is not stationary.
+    space = _space_with_base_r_storage_at(1.0 - 4e-4)
+    slopes = np.array([0.0, 0.0, 0.0, -0.5, 0.0])
+    norm, capped = _stationarity(_LinearObjective(space, slopes))
+    assert norm == pytest.approx(4e-4, rel=1e-3)
+    assert norm <= _workflows._STATIONARITY_TOLERANCE
+    assert capped == ("r_storage",)
+
+
+def test_a_base_clipped_into_the_box_is_rescored_at_the_clipped_point() -> None:
+    # 5e-7 outside the upper bound is within the bound slack, so the base is
+    # checked; scoring its unclipped pass as the center would add
+    # 5e-7 * 0.01 / 1e-8 = 0.5 to every other difference.
+    space = _space_with_base_r_storage_at(1.0 + 5e-7)
+    assert _workflows._inside_search_box(space, space.base)
+    slopes = np.array([0.0, 0.0, 0.0, -0.01, 0.0])
+    norm, capped = _stationarity(_LinearObjective(space, slopes))
+    assert norm < 1e-6
+    assert capped == ("r_storage",)
 
 
 def test_improvement_is_unknown_when_the_base_fails_validity() -> None:

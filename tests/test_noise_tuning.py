@@ -659,10 +659,11 @@ def test_retuned_optimum_kept_as_base_still_reports_identifiability(
         first.identifiability.loc[shared, "log_standard_error"],
         rtol=0.05,
     )
-    # The phase limit covers one gradient probe per term plus the Hessian.
+    # The phase limit covers one gradient probe per term, a possible center,
+    # and the Hessian.
     phase = [u for u in updates if u.phase == "identifiability"]
     free = len(again.identifiability)
-    assert phase[0].evaluation_limit == len(_types._PARAMETER_NAMES) + 2 * free**2 + 1
+    assert phase[0].evaluation_limit == len(_types._PARAMETER_NAMES) + 2 * free**2 + 2
     assert 0 < phase[-1].evaluations <= phase[0].evaluation_limit
     assert {u.phase_count for u in updates} == {4}
 
