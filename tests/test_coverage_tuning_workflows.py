@@ -153,6 +153,37 @@ def test_tuner_warns_when_selection_sits_on_a_search_bound() -> None:
     assert "r_outflow" not in result.identifiability.index
 
 
+@pytest.mark.parametrize(
+    ("q_outflow_coordinate", "warned"), [(0.0, "q_outflow"), (0.4, None)]
+)
+def test_bound_warning_leaves_out_terms_held_at_their_base_value(
+    monkeypatch: pytest.MonkeyPatch, q_outflow_coordinate: float, warned: str | None
+) -> None:
+    # Starts hold q_storage and r_storage at their base values, which the
+    # default (0.5, 1.0) bounds make deliberate caps.
+    def search_from_start(
+        objective: object, start: np.ndarray, max_evaluations: int
+    ) -> _optimization._SearchOutcome:
+        point = start.copy()
+        point[2] = q_outflow_coordinate
+        return _optimization._SearchOutcome(point, 1, True, "stub")
+
+    monkeypatch.setattr(_optimization, "_local_search", search_from_start)
+    result = tune_inflow_noise(**_tune_kwargs())  # type: ignore[arg-type]
+    selected = result.candidate_summary.query("selected").iloc[0]
+    assert selected["candidate"] != "base"
+    assert "q_storage" in selected["at_bounds"]
+    assert "r_storage" in selected["at_bounds"]
+    bound_warnings = [w for w in result.warnings if "edge of the search" in w]
+    if warned is None:
+        assert bound_warnings == []
+    else:
+        assert bound_warnings == [
+            f"selected {warned} at the edge of the search bounds; the likelihood "
+            "optimum may lie outside them"
+        ]
+
+
 def test_identifiability_is_skipped_when_every_term_is_at_a_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

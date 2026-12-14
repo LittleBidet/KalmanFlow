@@ -397,6 +397,20 @@ def test_local_search_reports_convergence_and_invalid_values() -> None:
     assert "numerically invalid" in stopped.message
 
 
+def test_a_recentred_r_storage_edge_equal_to_the_base_is_not_a_cap() -> None:
+    # Re-tune case: the previous proposal is the base and the estimate box
+    # (estimate / 2 to estimate * 2) has an edge exactly at the base value.
+    config = _config()
+    base_r_storage = float(np.asarray(config.r)[0, 0])
+    space = _parameters._ParameterSpace.from_settings(
+        config, NoiseTuningSettings(), r_storage_center=base_r_storage / 2.0
+    )
+    assert space.highs[3] == base_r_storage
+    top = space.decode(np.array([1.0, 0.5, 0.5, 1.0, 0.5]))
+    assert space.names_at_bounds(top) == ("q_storage", "r_storage")
+    assert space.names_at_base_caps(top) == ("q_storage",)
+
+
 def test_parameter_space_round_trips_and_reports_bounds() -> None:
     space = _parameters._ParameterSpace.from_settings(
         _config(), NoiseTuningSettings(q_storage_multiplier_bounds=(2.0, 3.0))
@@ -408,6 +422,23 @@ def test_parameter_space_round_trips_and_reports_bounds() -> None:
         "q_storage",
         "q_outflow",
     )
+    # Only q_storage starts on a bound, and that bound is not its base value.
+    assert space.names_at_base_caps(space.decode(np.zeros(5))) == ()
+    capped = _parameters._ParameterSpace.from_settings(
+        _config(),
+        NoiseTuningSettings(
+            q_inflow_multiplier_bounds=(1.0, 10.0),
+            r_outflow_multiplier_bounds=(0.5, 1.0),
+        ),
+    )
+    corner = capped.decode(np.array([1.0, 0.0, 0.0, 0.5, 1.0]))
+    assert capped.names_at_bounds(corner) == (
+        "q_storage",
+        "q_inflow",
+        "q_outflow",
+        "r_outflow",
+    )
+    assert capped.names_at_base_caps(corner) == ("q_storage", "q_inflow", "r_outflow")
     # The base q_storage (1x) lies below the 2x-3x box and starts on its edge.
     starts = space.starting_points([2.0, 2.0, 5.0])
     assert len(starts) == 2

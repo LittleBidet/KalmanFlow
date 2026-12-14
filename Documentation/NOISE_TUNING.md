@@ -91,8 +91,11 @@ The base `q_inflow` must therefore be realistic, and every seed must fall
 inside the `q_inflow` bounds. By
 default `q_storage` cannot exceed its reviewed base value: the innovation
 likelihood alone cannot tell a rapid inflow event from an over-dispersed
-storage channel. A selected term on a bound is reported, because the
-likelihood optimum may lie outside the box.
+storage channel. A selected term on a bound is listed in the candidate
+summary's `at_bounds` column. It is also named in a warning, because the
+likelihood optimum may lie outside the box, unless that bound's multiplier
+is exactly 1: such a deliberate cap at the base value, like the default
+`q_storage` limit, is expected to hold the term.
 
 Storage reading noise is measured from the data before the search. Reading
 errors make consecutive storage changes negatively correlated, so
