@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize
 
 from kalmanflow import (
     NoiseEvaluationSettings,
@@ -395,6 +396,59 @@ def test_local_search_reports_convergence_and_invalid_values() -> None:
     stopped = _optimization._local_search(invalid_near_start, np.full(2, 0.5), 100)
     assert not stopped.converged
     assert "numerically invalid" in stopped.message
+
+    def always_invalid(point: np.ndarray) -> float:
+        return np.inf
+
+    invalid_start = _optimization._local_search(always_invalid, np.full(2, 0.5), 100)
+    assert not invalid_start.converged
+    assert invalid_start.message == "stopped at numerically invalid noise settings"
+
+
+def test_local_search_after_an_invalid_probe_stops_at_the_last_valid_point() -> None:
+    # L-BFGS-B cannot back off from a non-finite trial step: it stops at the
+    # last valid iterate and SciPy still reports success, far from the optimum.
+    target = np.array([0.25, 0.75])
+    start = np.array([0.1, 0.5])
+
+    def invalid_beyond_target(point: np.ndarray) -> float:
+        if point[0] > target[0]:
+            return np.inf
+        return float(np.sum((point - target) ** 2))
+
+    with np.errstate(invalid="ignore"):
+        raw = minimize(
+            invalid_beyond_target, start, method="L-BFGS-B", bounds=[(0.0, 1.0)] * 2
+        )
+    assert raw.success
+    np.testing.assert_allclose(raw.x, start)
+
+    outcome = _optimization._local_search(invalid_beyond_target, start, 100)
+    assert not outcome.converged
+    np.testing.assert_allclose(outcome.point, start)
+    assert np.isfinite(invalid_beyond_target(outcome.point))
+    assert outcome.message == (
+        "stopped early: a step reached numerically invalid noise settings"
+    )
+
+
+def test_local_search_treats_nan_like_any_invalid_value() -> None:
+    target = np.array([0.25, 0.75])
+    start = np.array([0.1, 0.5])
+
+    def nan_beyond_target(point: np.ndarray) -> float:
+        if point[0] > target[0]:
+            return np.nan
+        return float(np.sum((point - target) ** 2))
+
+    outcome = _optimization._local_search(nan_beyond_target, start, 100)
+    assert not outcome.converged
+    np.testing.assert_allclose(outcome.point, start)
+    assert outcome.message == (
+        "stopped early: a step reached numerically invalid noise settings"
+    )
+    nan_start = _optimization._local_search(lambda point: np.nan, start, 100)
+    assert nan_start.message == "stopped at numerically invalid noise settings"
 
 
 def test_parameter_space_round_trips_and_reports_bounds() -> None:
