@@ -115,11 +115,12 @@ class ReservoirStateSpaceModel:
         )
         first_order = coupling @ self.q_continuous + self.q_continuous @ coupling.T
         second_order = coupling @ self.q_continuous @ coupling.T
-        return (
+        process_covariance: Array = (
             self.q_continuous * elapsed
             + first_order * elapsed**2 / 2.0
             + second_order * elapsed**3 / 3.0
         )
+        return process_covariance
 
     def discharge_volume(self, discharge_rate: float, elapsed_seconds: float) -> float:
         """Convert a discharge flow rate over an interval into model volume units."""

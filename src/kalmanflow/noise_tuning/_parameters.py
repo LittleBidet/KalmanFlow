@@ -72,7 +72,8 @@ class _ParameterSpace:
 
     def encode(self, parameters: Mapping[str, float]) -> Array:
         values = np.asarray([parameters[name] for name in _PARAMETER_NAMES])
-        return (np.log(values) - np.log(self.lows)) / self._log_widths
+        encoded: Array = (np.log(values) - np.log(self.lows)) / self._log_widths
+        return encoded
 
     def decode(self, point: Array) -> dict[str, float]:
         values = np.exp(np.log(self.lows) + np.asarray(point) * self._log_widths)

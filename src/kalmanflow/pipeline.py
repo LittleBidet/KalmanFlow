@@ -66,7 +66,9 @@ class _Failed:
     last_input_timestamp: None = None
 
 
-type _Phase = _WaitingForFirst | _WaitingForSecond | _Running | _Failed
+type _Phase[Step: _Timestamped] = (
+    _WaitingForFirst | _WaitingForSecond | _Running[Step] | _Failed
+)
 
 
 class PipelineInitializationPhase(IntEnum):
@@ -223,7 +225,7 @@ class OnlineInflowPipeline[FilterStep: _Timestamped, SmoothedState]:
                 raise ValueError(
                     "max_window_steps must match smoother.max_window_steps"
                 )
-        self._phase: _Phase = _WaitingForFirst(last_input_timestamp=None)
+        self._phase: _Phase[FilterStep] = _WaitingForFirst(last_input_timestamp=None)
         # Raw observations for the smoother's active steps, kept in lockstep.
         self._unfinished_observations: list[Observation] = []
 

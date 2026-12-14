@@ -128,6 +128,10 @@ def test_preparation_validation_frame_checks_all_invariants() -> None:
                 index=pd.date_range("2025-01-01", periods=1, freq="h"),
             )
         )
+    with pytest.raises(AssertionError, match="timezone-aware"):
+        preparation._validate_pandas_api_frame(
+            pd.DataFrame({"storage": [1.0], "outflow": [1.0]}, index=[0])
+        )
     with pytest.raises(AssertionError, match="increasing"):
         preparation._validate_pandas_api_frame(
             pd.DataFrame(

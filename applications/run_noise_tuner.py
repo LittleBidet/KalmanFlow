@@ -22,6 +22,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from applications.preparation import (  # noqa: E402
+    TimestampInput,
     prepare_reservoir_data,
     sources_for_reservoir,
 )
@@ -72,7 +73,7 @@ VALIDATION_WINDOW_COUNT = 6
 
 
 def split_validation_windows(
-    index: pd.DatetimeIndex, count: int = VALIDATION_WINDOW_COUNT
+    index: pd.Index, count: int = VALIDATION_WINDOW_COUNT
 ) -> tuple[ValidationWindow, ...]:
     if not isinstance(index, pd.DatetimeIndex):
         raise TypeError("observations must use a pandas DatetimeIndex")
@@ -135,6 +136,8 @@ def _validate_window_capacity(
     settings: NoiseEvaluationSettings,
 ) -> None:
     index = observations.index
+    # split_validation_windows has already required a DatetimeIndex.
+    assert isinstance(index, pd.DatetimeIndex)
     storage = observations["storage"].to_numpy(dtype=float, copy=False)
     finite_storage = np.flatnonzero(np.isfinite(storage))
     if len(finite_storage) < 2:
@@ -163,7 +166,7 @@ def _validate_window_capacity(
         )
 
 
-def _timestamp(value: object, label: str) -> pd.Timestamp:
+def _timestamp(value: TimestampInput, label: str) -> pd.Timestamp:
     try:
         timestamp = pd.Timestamp(value)
     except (TypeError, ValueError) as error:
@@ -208,7 +211,8 @@ def _json_value(value: Any) -> Any:
 def _frame_records(frame: pd.DataFrame | None) -> list[dict[str, Any]]:
     if frame is None:
         return []
-    return _json_value(frame.to_dict(orient="records"))
+    records: list[dict[str, Any]] = _json_value(frame.to_dict(orient="records"))
+    return records
 
 
 def _config_payload(config: ReservoirConfig) -> dict[str, Any]:
@@ -263,13 +267,14 @@ def export_noise_tuning_report(
     """
 
     config = result.selected_config
+    reference: dict[str, object] = {
+        "reservoir_id": config.reservoir_id,
+        "reservoir_name": config.reservoir_name,
+        "configuration_version": config.configuration_version,
+        "model_version": config.model_version,
+    }
     payload = {
-        "selected_config_reference": {
-            "reservoir_id": config.reservoir_id,
-            "reservoir_name": config.reservoir_name,
-            "configuration_version": config.configuration_version,
-            "model_version": config.model_version,
-        },
+        "selected_config_reference": reference,
         "selection": {
             "selected_parameters": result.selected_parameters,
             "selected_objective": result.selected_objective,
@@ -285,7 +290,7 @@ def export_noise_tuning_report(
         "proxy_diagnostics": _frame_records(result.proxy_diagnostics),
     }
     if configuration_path is not None:
-        payload["selected_config_reference"]["path"] = str(
+        reference["path"] = str(
             Path(configuration_path).expanduser().resolve()
         )
     return _write_json(payload, output_path)
@@ -433,8 +438,8 @@ def run_noise_tuner(
     *,
     project_root: Path | None = None,
     reservoir: str | None = None,
-    data_start: object | None = None,
-    data_end: object | None = None,
+    data_start: TimestampInput | None = None,
+    data_end: TimestampInput | None = None,
     output_path: Path | None = None,
     report_output_path: Path | None = None,
 ) -> NoiseTuningResult:

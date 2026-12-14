@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
 from statistics import NormalDist
-from typing import Final, SupportsFloat, cast
+from typing import TYPE_CHECKING, Final, SupportsFloat, cast
 
 import numpy as np
 import pandas
@@ -36,6 +36,11 @@ from .rts import (
 )
 from .time_utils import aware_timestamp, to_utc, validate_timestamp_precision
 from .units import UnitSystem
+
+if TYPE_CHECKING:
+    from .kalman import FilterStep, KalmanFilterResult
+    from .pipeline import PipelineUpdate
+    from .rts import SmoothedStep
 
 _DEFAULT_UNITS: Final = UnitSystem.us_customary()
 
@@ -120,7 +125,8 @@ def _inflow_standard_deviations(
     tolerance = COVARIANCE_PSD_RTOL * np.maximum(1.0, np.abs(variances))
     if np.any(variances < -tolerance):
         raise ValueError(f"{name} has a materially negative inflow variance")
-    return np.sqrt(np.maximum(variances, 0.0))
+    standard_deviations: np.ndarray = np.sqrt(np.maximum(variances, 0.0))
+    return standard_deviations
 
 
 @dataclass(frozen=True)
@@ -523,7 +529,9 @@ class OnlineReservoirInflow:
         if self._status is _StreamStatus.CHECKPOINTABLE:
             self._status = _StreamStatus.AWAITING_SUCCESS
 
-    def _to_public_update(self, update) -> ReservoirFlowUpdate:
+    def _to_public_update(
+        self, update: PipelineUpdate[FilterStep, SmoothedStep]
+    ) -> ReservoirFlowUpdate:
         """Create public flow outputs before the stream becomes checkpointable."""
 
         return ReservoirFlowUpdate(
@@ -867,7 +875,7 @@ def _build_pipeline(
     *,
     smoothing_lag: timedelta,
     max_window_steps: int,
-) -> OnlineInflowPipeline:
+) -> OnlineInflowPipeline[FilterStep, SmoothedStep]:
     """Connect a reservoir backend to the standard fixed-lag smoother."""
 
     return OnlineInflowPipeline(
@@ -1115,7 +1123,7 @@ def _write_fixed_lag_inflow_revisions(
     positions: np.ndarray,
     timestamps: pandas.Index,
     timestamp_us: np.ndarray | None,
-    filtered,
+    filtered: KalmanFilterResult,
     prediction_flags: np.ndarray,
     smoothing_lag: timedelta,
     max_window_steps: int,

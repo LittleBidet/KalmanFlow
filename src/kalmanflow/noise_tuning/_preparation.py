@@ -82,7 +82,8 @@ def _window_weights(windows: Sequence[ValidationWindow]) -> np.ndarray:
         [1.0 if window.weight is None else window.weight for window in windows],
         dtype=float,
     )
-    return values / values.sum()
+    weights: np.ndarray = values / values.sum()
+    return weights
 
 
 def _is_diagonal(value: Array) -> bool:

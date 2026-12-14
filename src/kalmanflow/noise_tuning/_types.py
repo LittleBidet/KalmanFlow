@@ -55,7 +55,7 @@ def _positive_increasing_pair(value: object, name: str) -> tuple[float, float]:
         or pair[0] >= pair[1]
     ):
         raise ValueError(f"{name} must be a finite increasing positive pair")
-    return pair  # type: ignore[return-value]
+    return pair
 
 
 @dataclass(frozen=True)
