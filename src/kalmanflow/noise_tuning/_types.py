@@ -240,12 +240,12 @@ class NoiseTuningResult:
 
     ``candidate_summary`` has one row for the base configuration and one per
     local search. ``identifiability`` holds, for each selected term not held
-    at a search bound, the curvature of the objective, an approximate standard
-    error of the log value, and the correlations implied by the inverse
-    Hessian. It is empty when the check is disabled, or when kept base
-    terms are not a stationary point of the objective. ``storage_noise`` is
-    the per-window :func:`estimate_storage_noise` table over the scored rows;
-    it is empty when ``estimate_r_storage`` is off.
+    at a search bound, the curvature of the total negative log-likelihood, an
+    approximate standard error of the log value, and the correlations implied
+    by the inverse Hessian. It is empty when the check is disabled, or when
+    kept base terms are not a stationary point of the objective.
+    ``storage_noise`` is the per-window :func:`estimate_storage_noise` table
+    over the scored rows; it is empty when ``estimate_r_storage`` is off.
     """
 
     selected_config: ReservoirConfig

@@ -110,13 +110,13 @@ SciPy loads only when a search is invoked.
 | `ValidationWindow(name, start, end, weight=None)` | Named, timezone-aware half-open interval `[start, end)` for causal scoring. Window boundaries may use nanosecond precision even though scored observation timestamps are limited to microseconds. |
 | `NoiseEvaluationSettings` | Shared warmup, innovation, calibration-warning, and numerical-stability settings. |
 | `NoiseTuningSettings` | Covariance multiplier bounds, local-search budget, identifiability check, and optional upstream-proxy thresholds. |
-| `tune_inflow_noise(...)` | Proposes five diagonal `q`/`r` terms by maximizing the causal innovation likelihood. It needs at least three windows and a new proposed configuration version. An optional `progress` callback receives updates during the run. |
+| `tune_inflow_noise(...)` | Proposes five diagonal `q`/`r` terms by maximizing the causal innovation likelihood, or keeps the base terms when no local search scores better. It needs at least three windows and a new proposed configuration version. An optional `progress` callback receives updates during the run. |
 | `estimate_storage_noise(storage, validation_windows=None)` | Estimates storage reading noise (`r_storage`) per window and pooled, as the median of weekly lag-1 autocovariance estimates of storage changes. Use it to spot periods with different noise before tuning. |
 | `NoiseTuningProgress` | One progress update: phase and its number out of the phase count, filtering passes in that phase and their limit, best objective of any screening or search pass so far, and elapsed seconds. |
 | `NoiseTuningResult` | Proposed `selected_config` and parameters, objective versus the base configuration, per-candidate and per-window diagnostics, identifiability, the storage-noise estimates, optional proxy diagnostics, warnings, and timing. |
 | `evaluate_configuration(...)` | Scores one already-frozen configuration without searching or modifying it. |
 | `ConfigEvaluationResult` | Frozen configuration, compact candidate summary, window diagnostics, and warnings. |
-| `NoiseTuningError` | Raised when no local search meets the tuning workflow's hard requirements. |
+| `NoiseTuningError` | Raised when neither the base configuration nor any local search passes the hard validity checks, when `tune_inflow_noise` gets only one or two (otherwise valid) validation windows, or when series with at least two rows have fewer than two finite storage readings or give a non-finite initial state. It subclasses `ValueError`; other invalid inputs raise `ValueError` or `TypeError`. |
 
 Tuning requires diagonal `q`, `r`, and `p0`, clean matched pandas series, at
 least one positive inflow-increment seed inside the `q_inflow` bounds, and at
