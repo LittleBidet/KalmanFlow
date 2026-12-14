@@ -684,7 +684,53 @@ def test_identifiability_report_treats_infinite_curvature_as_unknown() -> None:
     )
     assert warnings[0].startswith("q_inflow could not be checked")
     assert not any("poorly identified" in warning for warning in warnings)
+    assert not any("not strictly convex" in warning for warning in warnings)
+    assert any("correlations are unavailable" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize("cross", [np.nan, np.inf])
+def test_identifiability_report_names_a_failed_cross_probe(cross: float) -> None:
+    # A cross probe can fail the validity checks while every single-term probe
+    # passes; the off-diagonal entry is then NaN (inf - inf) or infinite.
+    names = ["q_storage", "q_inflow", "r_storage"]
+    hessian = np.diag([50.0, 80.0, 60.0])
+    hessian[1, 2] = hessian[2, 1] = cross
+    frame, warnings = _identifiability._identifiability_report(hessian, names)
+    assert frame.loc["q_inflow", "log_standard_error"] == pytest.approx(
+        1.0 / np.sqrt(80.0)
+    )
+    assert frame[names].isna().all().all()
+    assert warnings[0].startswith(
+        "the correlation of q_inflow and r_storage could not be checked"
+    )
+    assert len(warnings) == 2
+    assert "correlations are unavailable" in warnings[1]
+    assert not any("not strictly convex" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize(
+    ("hessian", "unmeasured"),
+    [
+        # The measured q_storage/q_inflow block is indefinite: 100 > sqrt(50 * 80).
+        (
+            [[50.0, 100.0, 0.0], [100.0, 80.0, np.nan], [0.0, np.nan, 60.0]],
+            "the correlation of q_inflow and r_storage could not be checked",
+        ),
+        # A measured negative curvature next to an unmeasured term.
+        (
+            [[np.inf, 0.0, 0.0], [0.0, 80.0, 0.0], [0.0, 0.0, -10.0]],
+            "q_storage could not be checked",
+        ),
+    ],
+)
+def test_identifiability_report_flags_nonconvexity_in_the_measured_part(
+    hessian: list[list[float]], unmeasured: str
+) -> None:
+    names = ["q_storage", "q_inflow", "r_storage"]
+    _, warnings = _identifiability._identifiability_report(np.array(hessian), names)
+    assert any(warning.startswith(unmeasured) for warning in warnings)
     assert any("not strictly convex" in warning for warning in warnings)
+    assert any("correlations are unavailable because" in w for w in warnings)
 
 
 def test_log_space_hessian_matches_a_known_quadratic() -> None:
@@ -697,6 +743,21 @@ def test_log_space_hessian_matches_a_known_quadratic() -> None:
         objective, parameters, ["q_storage", "q_inflow"]
     )
     np.testing.assert_allclose(hessian, [[4.0, 1.0], [1.0, 6.0]], atol=1e-9)
+
+
+def test_identifiability_report_keeps_measured_confounds_after_a_failed_probe() -> (
+    None
+):
+    names = ["q_storage", "q_inflow", "r_storage"]
+    hessian = 1e4 * np.array(
+        [[1.0, 0.99, 0.0], [0.99, 1.0, np.nan], [0.0, np.nan, 1.0]]
+    )
+    frame, warnings = _identifiability._identifiability_report(hessian, names)
+    assert "q_storage and q_inflow are strongly confounded (correlation -0.99)" in (
+        warnings
+    )
+    assert not any("q_inflow and r_storage are" in warning for warning in warnings)
+    assert frame[names].isna().all().all()
 
 
 def test_calibration_warnings_cover_each_check_and_disabling() -> None:

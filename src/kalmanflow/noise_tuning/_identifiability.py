@@ -59,6 +59,36 @@ def _log_space_hessian(
     return hessian
 
 
+def _convex_where_measured(information: Array) -> bool:
+    """Return whether every fully measured principal submatrix is positive definite.
+
+    Non-finite entries come from failed probes. Any principal submatrix made
+    only of measured entries that is not positive definite still proves the
+    point is not a strict minimum. With four or more terms, a non-chordal
+    pattern of failed probes can hide measured entries that admit no
+    positive-definite completion; this check does not detect that.
+    """
+
+    size = len(information)
+    return all(
+        float(np.min(np.linalg.eigvalsh(block))) > 0.0
+        for count in range(1, size + 1)
+        for subset in combinations(range(size), count)
+        if np.isfinite(block := information[np.ix_(subset, subset)]).all()
+    )
+
+
+def _confound_warnings(names: Sequence[str], correlation: Array) -> list[str]:
+    """Name each pair whose correlation exceeds the strong-confounding threshold."""
+
+    return [
+        f"{names[i]} and {names[j]} are strongly confounded "
+        f"(correlation {correlation[i, j]:+.2f})"
+        for i, j in combinations(range(len(names)), 2)
+        if abs(correlation[i, j]) > _STRONG_CORRELATION
+    ]
+
+
 def _identifiability_report(
     hessian: Array, names: Sequence[str]
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -86,17 +116,12 @@ def _identifiability_report(
         log_standard_error = np.sqrt(np.diag(covariance))
         correlation = covariance / np.outer(log_standard_error, log_standard_error)
         frame[names] = correlation
-        warnings += [
-            f"{names[i]} and {names[j]} are strongly confounded "
-            f"(correlation {correlation[i, j]:+.2f})"
-            for i, j in combinations(range(len(names)), 2)
-            if abs(correlation[i, j]) > _STRONG_CORRELATION
-        ]
+        warnings += _confound_warnings(names, correlation)
     else:
         # Without a positive-definite information matrix only each term's own
-        # curvature is usable, and correlations are unavailable. Infinite
-        # curvature comes from a probe that failed the validity checks, so it
-        # says nothing about how well the term is identified.
+        # curvature is usable, and correlations are unavailable. A non-finite
+        # entry comes from a probe that failed the validity checks, so it says
+        # nothing about convexity or about how well the term is identified.
         diagonal = np.diag(information)
         with np.errstate(divide="ignore", invalid="ignore"):
             log_standard_error = np.where(
@@ -104,9 +129,9 @@ def _identifiability_report(
                 np.nan,
                 np.where(diagonal > 0.0, 1.0 / np.sqrt(diagonal), np.inf),
             )
-        warnings.append(
-            "the objective is not strictly convex at the selected optimum, so "
-            "parameter correlations are unavailable"
+        reason = (
+            f"a step of {_LOG_STEP:g} in log space reached noise settings that "
+            "fail the validity checks"
         )
         unknown = [
             name
@@ -114,11 +139,32 @@ def _identifiability_report(
             if not np.isfinite(curvature)
         ]
         if unknown:
-            warnings.insert(
-                0,
-                f"{', '.join(unknown)} could not be checked: a step of "
-                f"{_LOG_STEP:g} in log space reached noise settings that fail "
-                "the validity checks",
+            warnings.append(f"{', '.join(unknown)} could not be checked: {reason}")
+        # A pair with an unmeasured term is already covered by that term.
+        warnings += [
+            f"the correlation of {names[i]} and {names[j]} could not be checked: "
+            f"{reason}"
+            for i, j in combinations(range(len(names)), 2)
+            if np.isfinite(diagonal[i])
+            and np.isfinite(diagonal[j])
+            and not np.isfinite(information[i, j])
+        ]
+        # Each pair with a measured, positive-definite 2x2 block still shows a
+        # confound, holding the other terms fixed.
+        positive = np.isfinite(diagonal) & (diagonal > 0.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            pairwise = -information / np.sqrt(np.outer(diagonal, diagonal))
+        usable = np.outer(positive, positive) & (np.abs(pairwise) < 1.0)
+        warnings += _confound_warnings(names, np.where(usable, pairwise, np.nan))
+        if not _convex_where_measured(information):
+            warnings.append(
+                "the objective is not strictly convex at the selected optimum, "
+                "so parameter correlations are unavailable"
+            )
+        if not np.isfinite(information).all():
+            warnings.append(
+                "parameter correlations are unavailable because some curvature "
+                "could not be measured"
             )
     frame.insert(1, "log_standard_error", log_standard_error)
     poorly_identified = [

@@ -138,9 +138,10 @@ Diagnostics never change the selection. The result reports:
   error of the log value, and the correlations implied by the inverse
   Hessian. Window weights and sizes do not change these figures. Terms
   uncertain by more than a factor of e, and pairs correlated beyond ±0.95,
-  are named in warnings, and so is a term whose curvature could not be
-  measured because a nearby step failed the validity checks; its standard
-  error is NaN. The standard errors assume a correct Gaussian model.
+  are named in warnings, and so is a term or pair whose curvature could not
+  be measured because a nearby step failed the validity checks; correlations
+  are then unavailable and an unmeasured term's standard error is NaN. The
+  standard errors assume a correct Gaussian model.
   The check adds about 2n² objective evaluations for n free terms; disable it
   with `check_identifiability=False`. When the base terms are kept, the
   check runs only if they are a stationary point of the objective within
