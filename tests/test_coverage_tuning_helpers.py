@@ -708,6 +708,31 @@ def test_identifiability_report_names_a_failed_cross_probe(cross: float) -> None
     assert not any("not strictly convex" in warning for warning in warnings)
 
 
+@pytest.mark.parametrize(
+    ("hessian", "unmeasured"),
+    [
+        # The measured q_storage/q_inflow block is indefinite: 100 > sqrt(50 * 80).
+        (
+            [[50.0, 100.0, 0.0], [100.0, 80.0, np.nan], [0.0, np.nan, 60.0]],
+            "the correlation of q_inflow and r_storage could not be checked",
+        ),
+        # A measured negative curvature next to an unmeasured term.
+        (
+            [[np.inf, 0.0, 0.0], [0.0, 80.0, 0.0], [0.0, 0.0, -10.0]],
+            "q_storage could not be checked",
+        ),
+    ],
+)
+def test_identifiability_report_flags_nonconvexity_in_the_measured_part(
+    hessian: list[list[float]], unmeasured: str
+) -> None:
+    names = ["q_storage", "q_inflow", "r_storage"]
+    _, warnings = _identifiability._identifiability_report(np.array(hessian), names)
+    assert any(warning.startswith(unmeasured) for warning in warnings)
+    assert any("not strictly convex" in warning for warning in warnings)
+    assert any("correlations are unavailable because" in w for w in warnings)
+
+
 def test_log_space_hessian_matches_a_known_quadratic() -> None:
     def objective(parameters: dict[str, float]) -> float:
         a, b = np.log(parameters["q_storage"]), np.log(parameters["q_inflow"])

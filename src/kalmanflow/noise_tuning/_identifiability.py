@@ -59,6 +59,23 @@ def _log_space_hessian(
     return hessian
 
 
+def _convex_where_measured(information: Array) -> bool:
+    """Return whether every fully measured principal submatrix is positive definite.
+
+    Non-finite entries come from failed probes. Any principal submatrix made
+    only of measured entries that is not positive definite still proves the
+    point is not a strict minimum.
+    """
+
+    size = len(information)
+    return all(
+        float(np.min(np.linalg.eigvalsh(block))) > 0.0
+        for count in range(1, size + 1)
+        for subset in combinations(range(size), count)
+        if np.isfinite(block := information[np.ix_(subset, subset)]).all()
+    )
+
+
 def _identifiability_report(
     hessian: Array, names: Sequence[str]
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -124,12 +141,12 @@ def _identifiability_report(
             and np.isfinite(diagonal[j])
             and not np.isfinite(information[i, j])
         ]
-        if np.isfinite(information).all():
+        if not _convex_where_measured(information):
             warnings.append(
                 "the objective is not strictly convex at the selected optimum, "
                 "so parameter correlations are unavailable"
             )
-        else:
+        if not np.isfinite(information).all():
             warnings.append(
                 "parameter correlations are unavailable because some curvature "
                 "could not be measured"
