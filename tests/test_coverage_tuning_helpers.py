@@ -739,11 +739,10 @@ def test_log_space_hessian_matches_a_known_quadratic() -> None:
         return 2.0 * a * a + a * b + 3.0 * b * b
 
     parameters = dict.fromkeys(_types._PARAMETER_NAMES, 1.0)
-    hessian, better_nearby = _identifiability._log_space_hessian(
+    hessian = _identifiability._log_space_hessian(
         objective, parameters, ["q_storage", "q_inflow"]
     )
     np.testing.assert_allclose(hessian, [[4.0, 1.0], [1.0, 6.0]], atol=1e-9)
-    assert not better_nearby
 
 
 def test_identifiability_report_keeps_measured_confounds_after_a_failed_probe() -> (
@@ -759,32 +758,6 @@ def test_identifiability_report_keeps_measured_confounds_after_a_failed_probe() 
     )
     assert not any("q_inflow and r_storage are" in warning for warning in warnings)
     assert frame[names].isna().all().all()
-
-
-@pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
-def test_identifiability_report_flags_a_better_valid_probe() -> None:
-    # Raising q_inflow fails the validity checks, but lowering it scores better.
-    def objective(parameters: dict[str, float]) -> float:
-        a, b = np.log(parameters["q_storage"]), np.log(parameters["q_inflow"])
-        return np.inf if b > 0.01 else a * a + b
-
-    names = ["q_storage", "q_inflow"]
-    parameters = dict.fromkeys(_types._PARAMETER_NAMES, 1.0)
-    hessian, better_nearby = _identifiability._log_space_hessian(
-        objective, parameters, names
-    )
-    assert better_nearby
-    _, warnings = _identifiability._identifiability_report(
-        hessian, names, better_nearby=better_nearby
-    )
-    assert warnings[0].startswith("q_inflow could not be checked")
-    assert any("scores better than the selected point" in w for w in warnings)
-
-    # With every probe valid the curvature itself describes the point.
-    _, warnings = _identifiability._identifiability_report(
-        np.diag([2.0, 2.0]), names, better_nearby=True
-    )
-    assert warnings == []
 
 
 def test_calibration_warnings_cover_each_check_and_disabling() -> None:

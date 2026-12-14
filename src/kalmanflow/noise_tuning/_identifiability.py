@@ -27,24 +27,17 @@ _MAX_LOG_STANDARD_ERROR = 1.0
 
 def _log_space_hessian(
     objective: Objective, parameters: Mapping[str, float], names: Sequence[str]
-) -> tuple[Array, bool]:
-    """Return the central-difference Hessian with respect to the log of ``names``.
-
-    The flag says whether any probe that passed the validity checks scored
-    below the center.
-    """
+) -> Array:
+    """Return the central-difference Hessian with respect to the log of ``names``."""
 
     center = np.log([parameters[name] for name in names])
     size = len(names)
     step = _LOG_STEP
-    scores: list[float] = []
 
     def value(offset: Array) -> float:
         moved = dict(parameters)
         moved.update(zip(names, np.exp(center + offset), strict=True))
-        score = objective(moved)
-        scores.append(score)
-        return score
+        return objective(moved)
 
     def unit(axis: int) -> Array:
         vector = np.zeros(size)
@@ -63,8 +56,7 @@ def _log_space_hessian(
             + value(-unit(i) - unit(j))
         ) / (4.0 * step**2)
         hessian[i, j] = hessian[j, i] = cross
-    better_nearby = any(np.isfinite(score) and score < middle for score in scores)
-    return hessian, better_nearby
+    return hessian
 
 
 def _convex_where_measured(information: Array) -> bool:
@@ -98,7 +90,7 @@ def _confound_warnings(names: Sequence[str], correlation: Array) -> list[str]:
 
 
 def _identifiability_report(
-    hessian: Array, names: Sequence[str], *, better_nearby: bool = False
+    hessian: Array, names: Sequence[str]
 ) -> tuple[pd.DataFrame, list[str]]:
     """Summarize how well the data pin down each log noise term.
 
@@ -107,9 +99,7 @@ def _identifiability_report(
     observed Fisher information of the log parameters whatever the window
     sizes and weights. Its inverse gives approximate standard errors and
     correlations. They assume a correct Gaussian model; heavy-tailed
-    innovations make them optimistic. ``better_nearby`` says whether a valid
-    probe scored below the center; it is reported only when another probe
-    failed, since otherwise the curvature itself describes the point.
+    innovations make them optimistic.
     """
 
     names = list(names)
@@ -166,11 +156,6 @@ def _identifiability_report(
             pairwise = -information / np.sqrt(np.outer(diagonal, diagonal))
         usable = np.outer(positive, positive) & (np.abs(pairwise) < 1.0)
         warnings += _confound_warnings(names, np.where(usable, pairwise, np.nan))
-        if better_nearby and not np.isfinite(information).all():
-            warnings.append(
-                f"a valid setting a step of {_LOG_STEP:g} away in log space scores "
-                "better than the selected point, so it is not a likelihood optimum"
-            )
         if not _convex_where_measured(information):
             warnings.append(
                 "the objective is not strictly convex at the selected optimum, "

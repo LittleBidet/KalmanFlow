@@ -573,12 +573,10 @@ def _check_identifiability(
         free = [name for name in free if name not in toward_bound]
         if not free:
             return pd.DataFrame(), []
-    hessian, better_nearby = _identifiability._log_space_hessian(
+    hessian = _identifiability._log_space_hessian(
         objective.total, selected.parameters, free
     )
-    return _identifiability._identifiability_report(
-        hessian, free, better_nearby=better_nearby
-    )
+    return _identifiability._identifiability_report(hessian, free)
 
 
 def _inside_search_box(space: _ParameterSpace, parameters: Mapping[str, float]) -> bool:
