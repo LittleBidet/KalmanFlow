@@ -165,7 +165,9 @@ gets a warning.
 `NoiseTuningResult.candidate_summary` has one row for the base configuration
 and one per local search. `window_diagnostics` covers the base and selected
 configurations. The proposed `selected_config` records the method, tuned
-terms, and objectives in its metadata; it is never persisted automatically.
+terms, and objectives in its metadata; when the base terms are kept,
+`tuned_parameters` is empty and the base's `calibration_method` is left
+unchanged. It is never persisted automatically.
 Supply a new `proposed_configuration_version`.
 
 Reserve a separate final period and evaluate the frozen proposal with
