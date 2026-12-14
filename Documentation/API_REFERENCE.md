@@ -116,7 +116,7 @@ SciPy loads only when a search is invoked.
 | `NoiseTuningResult` | Proposed `selected_config` and parameters, objective versus the base configuration, per-candidate and per-window diagnostics, identifiability, the storage-noise estimates, optional proxy diagnostics, warnings, and timing. |
 | `evaluate_configuration(...)` | Scores one already-frozen configuration without searching or modifying it. |
 | `ConfigEvaluationResult` | Frozen configuration, compact candidate summary, window diagnostics, and warnings. |
-| `NoiseTuningError` | Raised when neither the base configuration nor any local search passes the hard validity checks, or when there are only one or two validation windows, fewer than two finite storage readings, or a non-finite initial state. It subclasses `ValueError`; other invalid inputs raise `ValueError` or `TypeError`. |
+| `NoiseTuningError` | Raised when neither the base configuration nor any local search passes the hard validity checks, when `tune_inflow_noise` gets only one or two (otherwise valid) validation windows, or when series with at least two rows have fewer than two finite storage readings or give a non-finite initial state. It subclasses `ValueError`; other invalid inputs raise `ValueError` or `TypeError`. |
 
 Tuning requires diagonal `q`, `r`, and `p0`, clean matched pandas series, at
 least one positive inflow-increment seed inside the `q_inflow` bounds, and at
