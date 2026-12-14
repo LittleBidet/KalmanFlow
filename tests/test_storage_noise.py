@@ -219,7 +219,8 @@ def _tune(storage: pd.Series, *, base_r_storage: float = 0.25, **tuning: object)
         windows,
         settings=NoiseEvaluationSettings(warmup=timedelta(0)),
         tuning_settings=NoiseTuningSettings(
-            max_evaluations_per_search=15, check_identifiability=False, **tuning
+            **{"max_evaluations_per_search": 15, "check_identifiability": False}
+            | tuning
         ),
         proposed_configuration_version="config-v2",
     )
@@ -269,6 +270,21 @@ def test_kept_base_r_storage_is_compared_with_the_data_estimate(
         ]
     else:
         assert messages == []
+
+
+def test_kept_base_outside_the_searched_range_skips_identifiability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kalmanflow.noise_tuning import _optimization
+
+    def stop_at_upper_corner(objective, start, max_evaluations):
+        return _optimization._SearchOutcome(np.ones(len(start)), 1, False, "budget")
+
+    monkeypatch.setattr(_optimization, "_local_search", stop_at_upper_corner)
+    result = _tune(_noisy_storage(count=600), check_identifiability=True)
+    assert result.selected_config.metadata["selection"]["selected_candidate"] == "base"
+    assert result.identifiability.empty
+    assert any("outside the search bounds" in w for w in result.warnings)
 
 
 def test_tuner_rejects_a_window_named_all_before_filtering() -> None:

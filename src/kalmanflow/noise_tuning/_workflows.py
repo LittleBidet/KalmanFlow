@@ -66,6 +66,15 @@ _WINDOW_COLUMNS = (
     "storage_count",
     "joint_count",
 )
+# L-BFGS-B's default forward-difference step in the searches' unit-cube
+# coordinates, and the slack ``_ParameterSpace.names_at_bounds`` allows.
+_GRADIENT_STEP = 1e-8
+_BOUND_SLACK = 1e-6
+# Largest projected-gradient component at which a kept base counts as an
+# optimum. L-BFGS-B has no single equivalent: it also stops when one step
+# barely reduces the objective, and searches that stop that way typically
+# leave a gradient near 1e-4, ten times its own 1e-5 gradient test.
+_STATIONARITY_TOLERANCE = 1e-3
 _PROXY_COLUMNS = (
     "proxy_aligned_count",
     "proxy_best_lag_seconds",
@@ -319,8 +328,9 @@ def tune_inflow_noise(
     which case the base terms are kept and a warning says so. Requires the
     optional ``kalmanflow[tuning]`` dependencies.
     Calibration, identifiability, and upstream-proxy checks are reported as
-    warnings and never change the selection. Proposals require independent
-    validation before operational use.
+    warnings and never change the selection; the identifiability check is
+    skipped when kept base terms are not a likelihood optimum. Proposals
+    require independent validation before operational use.
 
     ``progress``, when given, receives a :class:`NoiseTuningProgress` update
     at the start of each phase and after every filtering pass. Exceptions it
@@ -526,18 +536,93 @@ def _select(candidates: Sequence[_Candidate], objective: _Objective) -> _Candida
 def _check_identifiability(
     objective: _Objective, space: _ParameterSpace, selected: _Candidate
 ) -> tuple[pd.DataFrame, list[str]]:
+    """Report curvature at the selected terms if they are a likelihood optimum.
+
+    A local search's optimum is taken as one. A kept base is checked first,
+    because curvature away from a stationary point says nothing about
+    identifiability.
+    """
+
     at_bounds = space.names_at_bounds(selected.parameters)
     free = [name for name in _PARAMETER_NAMES if name not in at_bounds]
     if not free:
         return pd.DataFrame(), []
-    # A central-difference Hessian over n terms needs 2n² points plus the center.
+    is_base = selected.search is None
+    if is_base and not _inside_search_box(space, selected.parameters):
+        return pd.DataFrame(), [
+            "identifiability was not checked because the kept base terms lie "
+            "outside the search bounds"
+        ]
+    # A central-difference Hessian over n terms needs 2n² points plus the
+    # center; checking a kept base adds one gradient probe per tuned term and
+    # possibly a center.
     objective.progress.start_phase(
-        "identifiability", 2 * len(free) ** 2 + 1, proposable=False
+        "identifiability",
+        2 * len(free) ** 2 + 1 + (len(_PARAMETER_NAMES) + 1 if is_base else 0),
+        proposable=False,
     )
+    if is_base:
+        gap, toward_bound = _stationarity(objective, space, selected)
+        if gap > _STATIONARITY_TOLERANCE:
+            return pd.DataFrame(), [
+                "identifiability was not checked because the kept base terms are "
+                f"not a likelihood optimum (projected gradient {gap:.3g}, "
+                f"tolerance {_STATIONARITY_TOLERANCE:g})"
+            ]
+        # A term still falling toward a nearby bound is treated as on it.
+        free = [name for name in free if name not in toward_bound]
+        if not free:
+            return pd.DataFrame(), []
     hessian = _identifiability._log_space_hessian(
         objective.total, selected.parameters, free
     )
     return _identifiability._identifiability_report(hessian, free)
+
+
+def _inside_search_box(space: _ParameterSpace, parameters: Mapping[str, float]) -> bool:
+    point = space.encode(parameters)
+    return bool(np.all(np.abs(point - np.clip(point, 0.0, 1.0)) <= _BOUND_SLACK))
+
+
+def _stationarity(
+    objective: _Objective, space: _ParameterSpace, candidate: _Candidate
+) -> tuple[float, tuple[str, ...]]:
+    """Return the largest projected-gradient component and terms facing a bound.
+
+    The gradient is taken as the local searches see it: by forward
+    differences in their unit-cube coordinates, stepping backward from an
+    upper bound, and projected onto the box as L-BFGS-B projects it, which
+    caps a component pointing at a bound by the distance to it. Those terms
+    are returned, because their likelihood keeps falling toward the bound.
+    The center is the candidate's cached score unless clipping into the box
+    moved it, so this costs one filtering pass per tuned term. A probe that
+    fails the validity checks makes the largest component infinite.
+    """
+
+    encoded = space.encode(candidate.parameters)
+    point = np.clip(encoded, 0.0, 1.0)
+    center = (
+        objective(candidate.parameters)
+        if np.array_equal(point, encoded)
+        else objective(space.decode(point))
+    )
+    gradient = np.empty(len(point))
+    for axis, value in enumerate(point):
+        step = _GRADIENT_STEP if value + _GRADIENT_STEP <= 1.0 else -_GRADIENT_STEP
+        probe = point.copy()
+        probe[axis] += step
+        gradient[axis] = (objective(space.decode(probe)) - center) / step
+    if not np.isfinite(gradient).all():
+        return np.inf, ()
+    projected = np.where(
+        gradient < 0.0, np.maximum(point - 1.0, gradient), np.minimum(point, gradient)
+    )
+    toward_bound = tuple(
+        name
+        for name, value, raw in zip(_PARAMETER_NAMES, projected, gradient, strict=True)
+        if value != raw
+    )
+    return float(np.max(np.abs(projected))), toward_bound
 
 
 def _candidate_row(
