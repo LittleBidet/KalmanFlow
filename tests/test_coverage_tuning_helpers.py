@@ -408,6 +408,23 @@ def test_parameter_space_round_trips_and_reports_bounds() -> None:
         "q_storage",
         "q_outflow",
     )
+    # Only q_storage starts on a bound, and that bound is not its base value.
+    assert space.names_at_base_caps(space.decode(np.zeros(5))) == ()
+    capped = _parameters._ParameterSpace.from_settings(
+        _config(),
+        NoiseTuningSettings(
+            q_inflow_multiplier_bounds=(1.0, 10.0),
+            r_outflow_multiplier_bounds=(0.5, 1.0),
+        ),
+    )
+    corner = capped.decode(np.array([1.0, 0.0, 0.0, 0.5, 1.0]))
+    assert capped.names_at_bounds(corner) == (
+        "q_storage",
+        "q_inflow",
+        "q_outflow",
+        "r_outflow",
+    )
+    assert capped.names_at_base_caps(corner) == ("q_storage", "q_inflow", "r_outflow")
     # The base q_storage (1x) lies below the 2x-3x box and starts on its edge.
     starts = space.starting_points([2.0, 2.0, 5.0])
     assert len(starts) == 2

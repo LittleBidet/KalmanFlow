@@ -114,6 +114,23 @@ class _ParameterSpace:
             if value <= 1e-6 or value >= 1.0 - 1e-6
         )
 
+    def names_at_base_caps(self, parameters: Mapping[str, float]) -> tuple[str, ...]:
+        """Return the terms held at a bound equal to their base value.
+
+        Such a bound is a deliberate cap, like the default ``q_storage``
+        limit, so the optimum sitting on it is expected.
+        """
+
+        point = self.encode(parameters)
+        return tuple(
+            name
+            for name, value, low, high in zip(
+                _PARAMETER_NAMES, point, self.lows, self.highs, strict=True
+            )
+            if (value <= 1e-6 and low == self.base[name])
+            or (value >= 1.0 - 1e-6 and high == self.base[name])
+        )
+
     @property
     def _log_widths(self) -> Array:
         return np.log(self.highs) - np.log(self.lows)

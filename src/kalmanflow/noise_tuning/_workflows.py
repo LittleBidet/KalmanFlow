@@ -595,7 +595,12 @@ def _selection_warnings(
                 "the selected local search did not converge: "
                 f"{selected.search.message}"
             )
-        at_bounds = space.names_at_bounds(selected.parameters)
+        capped = space.names_at_base_caps(selected.parameters)
+        at_bounds = [
+            name
+            for name in space.names_at_bounds(selected.parameters)
+            if name not in capped
+        ]
         if at_bounds:
             warnings.append(
                 f"selected {', '.join(at_bounds)} at the edge of the search "
