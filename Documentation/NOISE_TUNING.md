@@ -100,7 +100,9 @@ errors make consecutive storage changes negatively correlated, so
 changes. Storm-driven changes are persistent and can hide that signal, so
 the estimate is taken in one-week blocks over the scored rows and the median
 across weeks is used. The search then keeps `r_storage` within a factor of
-`r_storage_estimate_factor` (default 2) of that estimate. When the data give
+`r_storage_estimate_factor` (default 2) of that estimate. The base
+configuration is not held to that range; if its terms are kept and its
+`r_storage` lies outside it, a warning gives both values. When the data give
 no positive estimate (fewer than 100 evenly spaced change pairs, or no
 reading-noise signal), the base-relative `r_storage_multiplier_bounds` apply
 instead, with a warning that says which. Set `estimate_r_storage=False` to
