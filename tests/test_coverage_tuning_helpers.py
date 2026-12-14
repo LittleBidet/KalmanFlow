@@ -522,12 +522,8 @@ def test_local_search_scores_a_returned_point_it_never_evaluated(
 ) -> None:
     def unseen_point(objective, start, **options):
         objective(start)
-        # A probe of the returned point was invalid, so its gradient is not.
         return SimpleNamespace(
-            x=np.full(len(start), 0.25),
-            success=True,
-            message="",
-            jac=np.array([np.inf, 0.0]),
+            x=np.full(len(start), 0.25), success=True, message="done", jac=None
         )
 
     monkeypatch.setattr(_optimization, "minimize", unseen_point)
@@ -540,9 +536,77 @@ def test_local_search_scores_a_returned_point_it_never_evaluated(
     outcome = _optimization._local_search(invalid_at_start, np.full(2, 0.5), 100)
     assert outcome.evaluations == 2
     np.testing.assert_array_equal(seen[-1], np.full(2, 0.25))
-    assert outcome.message == (
-        "stopped early: a step reached numerically invalid noise settings"
+    # Its first evaluation follows the invalid one, so SciPy's success stands.
+    assert outcome.converged
+    assert outcome.message == "done"
+
+
+# Points evaluated in order: valid, invalid, valid.
+_BEFORE, _INVALID, _AFTER = (np.full(2, 0.2), np.full(2, 0.6), np.full(2, 0.4))
+
+
+@pytest.mark.parametrize(
+    ("returned", "gradient", "converged"),
+    [
+        # Reached after the invalid value: accepted whatever the gradient.
+        (_AFTER, np.array([1.0, 1.0]), True),
+        # Reached before it: accepted only if stationary.
+        (_BEFORE, np.array([5e-4, -5e-4]), True),
+        (_BEFORE, np.array([2e-3, 0.0]), False),
+        (_BEFORE, np.array([np.inf, 0.0]), False),
+    ],
+)
+def test_local_search_success_after_an_invalid_value_needs_progress_or_stationarity(
+    monkeypatch: pytest.MonkeyPatch,
+    returned: np.ndarray,
+    gradient: np.ndarray,
+    converged: bool,
+) -> None:
+    def scripted(objective, start, **options):
+        for point in (_BEFORE, _INVALID, _AFTER):
+            objective(point.copy())
+        return SimpleNamespace(
+            x=returned.copy(), success=True, message="CONVERGENCE", jac=gradient
+        )
+
+    monkeypatch.setattr(_optimization, "minimize", scripted)
+    outcome = _optimization._local_search(
+        lambda point: np.inf if point[0] == 0.6 else 1.0, _BEFORE, 100
     )
+    assert outcome.evaluations == 3
+    assert outcome.converged is converged
+    assert outcome.message == (
+        "CONVERGENCE"
+        if converged
+        else "stopped early: a step reached numerically invalid noise settings"
+    )
+
+
+def test_local_search_converges_past_an_invalid_band_on_a_noisy_objective() -> None:
+    # Round-off-like noise makes SciPy stop on its relative-reduction test on
+    # some platforms, with a projected gradient near 6e-5; on others it stops
+    # on the projected-gradient test. Either way the search reached the
+    # optimum after the invalid band and has converged.
+    target = np.array([0.70491, 0.51136])
+    scale = np.array([2.513, 2.679])
+    invalid: list[int] = []
+
+    def noisy(point: np.ndarray) -> float:
+        if 0.51525 < point[0] < 0.56013:
+            invalid.append(1)
+            return np.inf
+        offset = point - target
+        return float(
+            np.sum(scale * np.log(np.cosh(3.0 * offset)))
+            + 0.3 * np.sum(offset**4)
+            + 1e-12 * np.sin(1e10 * point[0] + 3e9 * point[1])
+        )
+
+    outcome = _optimization._local_search(noisy, np.array([0.0333, 0.8443]), 200)
+    assert invalid
+    assert outcome.converged
+    assert outcome.message.startswith("CONVERGENCE")
+    np.testing.assert_allclose(outcome.point, target, atol=1e-4)
 
 
 def test_parameter_space_round_trips_and_reports_bounds() -> None:
