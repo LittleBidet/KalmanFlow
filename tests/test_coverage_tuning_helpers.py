@@ -397,6 +397,20 @@ def test_local_search_reports_convergence_and_invalid_values() -> None:
     assert "numerically invalid" in stopped.message
 
 
+def test_a_recentred_r_storage_edge_equal_to_the_base_is_not_a_cap() -> None:
+    # Re-tune case: the previous proposal is the base and the estimate box
+    # (estimate / 2 to estimate * 2) has an edge exactly at the base value.
+    config = _config()
+    base_r_storage = float(np.asarray(config.r)[0, 0])
+    space = _parameters._ParameterSpace.from_settings(
+        config, NoiseTuningSettings(), r_storage_center=base_r_storage / 2.0
+    )
+    assert space.highs[3] == base_r_storage
+    top = space.decode(np.array([1.0, 0.5, 0.5, 1.0, 0.5]))
+    assert space.names_at_bounds(top) == ("q_storage", "r_storage")
+    assert space.names_at_base_caps(top) == ("q_storage",)
+
+
 def test_parameter_space_round_trips_and_reports_bounds() -> None:
     space = _parameters._ParameterSpace.from_settings(
         _config(), NoiseTuningSettings(q_storage_multiplier_bounds=(2.0, 3.0))
