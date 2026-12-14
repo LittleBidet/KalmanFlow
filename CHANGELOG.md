@@ -10,9 +10,9 @@ Changes that callers of `kalmanflow` can observe. The format follows
 
 - `tune_inflow_noise` compares the base configuration with the local search
   optima. If no search scores lower, the proposal keeps the base noise terms
-  and a warning says so, instead of proposing a worse optimum.
-  `NoiseTuningError` is now raised only when neither the base nor any search
-  passes the hard validity checks. ([#1], [#36])
+  and a warning says so, instead of proposing a worse optimum. If every
+  search fails the hard validity checks but the base passes them, the run
+  returns the base instead of raising `NoiseTuningError`. ([#1], [#36])
 - When the base terms are kept, `selected_config.metadata["tuned_parameters"]`
   is empty and the base's `calibration_method` is left unchanged. ([#38], [#49])
 - The identifiability `curvature` column is now the curvature of the total
@@ -106,7 +106,9 @@ Changes that callers of `kalmanflow` can observe. The format follows
 
 - The keyword form of `OnlineReservoirInflow.process`; pass an
   `Observation`.
-- `PipelineUpdate.filtered_state`; use `filtered_states[-1]`.
+- `PipelineUpdate.filtered_state`. Use `filtered_states[-1]` when
+  `filtered_states` is non-empty; it is empty where `filtered_state` was
+  `None`.
 - `ReservoirConfig.initialization_strategy`, `InitializationStrategy`,
   `ReservoirConfig.inflow_units`, `InflowUnits` and
   `pipeline.InitializationObservation` (use `Observation`).
