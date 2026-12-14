@@ -20,7 +20,7 @@ from kalmanflow import (
     evaluate_configuration,
     tune_inflow_noise,
 )
-from kalmanflow.noise_tuning import _candidate, _optimization, _workflows
+from kalmanflow.noise_tuning import _candidate, _optimization, _types, _workflows
 
 
 def _config() -> ReservoirConfig:
@@ -127,6 +127,77 @@ def test_tuner_requires_three_validation_windows() -> None:
     windows = kwargs["validation_windows"]
     with pytest.raises(NoiseTuningError, match="at least three"):
         tune_inflow_noise(**{**kwargs, "validation_windows": windows[:2]})  # type: ignore[arg-type,index]
+
+
+def _record_filtering(monkeypatch: pytest.MonkeyPatch) -> list[tuple[float, ...]]:
+    """Record the noise terms of every causal filtering pass."""
+
+    real_evaluate = _candidate._evaluate_candidate
+    filtered: list[tuple[float, ...]] = []
+
+    def recording_evaluate(prepared, **options):
+        filtered.append(
+            (
+                options["q_storage_override"],
+                options["q_inflow"],
+                options["q_outflow_override"],
+                *np.diag(options["r_override"]),
+            )
+        )
+        return real_evaluate(prepared, **options)
+
+    monkeypatch.setattr(_candidate, "_evaluate_candidate", recording_evaluate)
+    return filtered
+
+
+@pytest.mark.parametrize("keep_base", [False, True])
+def test_tuner_filters_each_parameter_set_once(
+    monkeypatch: pytest.MonkeyPatch, keep_base: bool
+) -> None:
+    filtered = _record_filtering(monkeypatch)
+    if keep_base:
+        real_search = _optimization._local_search
+
+        def worse_than_base(
+            objective, start: np.ndarray, max_evaluations: int
+        ) -> _optimization._SearchOutcome:
+            # The search really runs, then ends on a point worse than the base.
+            outcome = real_search(objective, start, max_evaluations)
+            point = outcome.point.copy()
+            point[2] = 1.0
+            objective(point)
+            return _optimization._SearchOutcome(point, outcome.evaluations, True, "")
+
+        monkeypatch.setattr(_optimization, "_local_search", worse_than_base)
+    result = tune_inflow_noise(**_tune_kwargs())  # type: ignore[arg-type]
+    selected = result.candidate_summary.query("selected")["candidate"].item()
+    assert (selected == "base") is keep_base
+    assert not result.identifiability.empty
+    assert len(filtered) == len(set(filtered))
+
+
+def test_tuner_refilters_an_optimum_that_is_neither_latest_nor_best(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    filtered = _record_filtering(monkeypatch)
+    returned: list[tuple[float, ...]] = []
+
+    def return_an_earlier_point(
+        objective, start: np.ndarray, max_evaluations: int
+    ) -> _optimization._SearchOutcome:
+        worse, better = start.copy(), start.copy()
+        worse[2], better[2] = 1.0, 0.0
+        assert objective(better) < objective(worse)
+        objective(better + 0.01)
+        returned.append(filtered[-2])
+        return _optimization._SearchOutcome(worse, 3, True, "")
+
+    monkeypatch.setattr(_optimization, "_local_search", return_an_earlier_point)
+    tuning = NoiseTuningSettings(max_evaluations_per_search=10, local_searches=1)
+    result = tune_inflow_noise(**_tune_kwargs(search=tuning))  # type: ignore[arg-type]
+    assert filtered.count(returned[0]) == 2
+    row = result.candidate_summary.set_index("candidate").loc["search-1"]
+    assert tuple(row[list(_types._PARAMETER_NAMES)]) == pytest.approx(returned[0])
 
 
 def test_tuner_warns_when_selected_search_did_not_converge(

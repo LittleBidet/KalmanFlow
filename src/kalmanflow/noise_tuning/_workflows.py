@@ -159,8 +159,10 @@ class _Objective:
     per observed component, so minimizing it is maximum-likelihood
     estimation. Scores and total negative log-likelihoods are cached, so
     finite-difference steps and the identifiability check never refilter the
-    same parameters. A parameter set that fails the hard validity checks
-    scores ``inf``.
+    same parameters. The full passes of the latest point and of the best
+    point since :meth:`start_search` are kept too, so a search's optimum
+    needs no extra pass for its diagnostics. A parameter set that fails the
+    hard validity checks scores ``inf``.
     """
 
     def __init__(
@@ -179,9 +181,25 @@ class _Objective:
         self.progress = progress
         self._scores: dict[tuple[float, ...], float] = {}
         self._totals: dict[tuple[float, ...], float] = {}
+        self._latest: tuple[tuple[float, ...], _Pass] | None = None
+        self._best: tuple[tuple[float, ...], _Pass] | None = None
+
+    def start_search(self) -> None:
+        """Forget the best pass so far, so the next search keeps its own."""
+
+        self._best = None
 
     def evaluate(self, parameters: Mapping[str, float]) -> _Pass:
-        """Run one causal filtering pass and keep its full diagnostics."""
+        """Return the full diagnostics of ``parameters``, filtering if needed."""
+
+        key = self._cached(parameters)
+        for kept in (self._latest, self._best):
+            if kept is not None and kept[0] == key:
+                return kept[1]
+        return self._filter(parameters)
+
+    def _filter(self, parameters: Mapping[str, float]) -> _Pass:
+        """Run one causal filtering pass."""
 
         result = _candidate._evaluate_candidate(
             self.prepared,
@@ -234,9 +252,12 @@ class _Objective:
     def _cached(self, parameters: Mapping[str, float]) -> tuple[float, ...]:
         key = tuple(float(parameters[name]) for name in _PARAMETER_NAMES)
         if key not in self._scores:
-            result = self.evaluate(parameters)
+            result = self._filter(parameters)
             self._scores[key] = self.score(result)
             self._totals[key] = self.total_negative_log_likelihood(result)
+            self._latest = (key, result)
+            if self._best is None or self._scores[key] < self._scores[self._best[0]]:
+                self._best = (key, result)
         return key
 
 
@@ -444,10 +465,11 @@ def _search(
     ranked_starts = sorted(starts, key=unit_objective)
     candidates = [_Candidate("base", dict(space.base), objective.evaluate(space.base))]
     for number, start in enumerate(ranked_starts[: search.local_searches], start=1):
-        # The extra pass keeps the optimum's full diagnostics.
+        # One spare pass in case the optimum's diagnostics were not kept.
         objective.progress.start_phase(
             f"search-{number}", search.max_evaluations_per_search + 1
         )
+        objective.start_search()
         outcome = optimizer._local_search(
             unit_objective, start, search.max_evaluations_per_search
         )
