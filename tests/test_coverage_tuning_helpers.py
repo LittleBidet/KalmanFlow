@@ -451,6 +451,51 @@ def test_local_search_treats_nan_like_any_invalid_value() -> None:
     assert nan_start.message == "stopped at numerically invalid noise settings"
 
 
+def test_local_search_message_follows_the_returned_point_not_scipy_fun() -> None:
+    # The start is invalid but its finite-difference probe is valid. SciPy
+    # tries a valid point, exits ABNORMAL, and returns the start with ``fun``
+    # still holding the trial point's value.
+    def invalid_left_of_half(point: np.ndarray) -> float:
+        if point[0] < 0.5:
+            return np.inf
+        return float(np.sum((point - 0.8) ** 2))
+
+    start = np.full(2, 0.5 - 5e-9)
+    with np.errstate(invalid="ignore"):
+        raw = minimize(
+            invalid_left_of_half, start, method="L-BFGS-B", bounds=[(0.0, 1.0)] * 2
+        )
+    np.testing.assert_array_equal(raw.x, start)
+    assert np.isfinite(raw.fun)
+
+    outcome = _optimization._local_search(invalid_left_of_half, start, 100)
+    np.testing.assert_array_equal(outcome.point, start)
+    assert not outcome.converged
+    assert outcome.message == "stopped at numerically invalid noise settings"
+
+
+def test_local_search_scores_a_returned_point_it_never_evaluated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unseen_point(objective, start, **options):
+        objective(start)
+        return SimpleNamespace(x=np.full(len(start), 0.25), success=True, message="")
+
+    monkeypatch.setattr(_optimization, "minimize", unseen_point)
+    seen: list[np.ndarray] = []
+
+    def invalid_at_start(point: np.ndarray) -> float:
+        seen.append(point.copy())
+        return np.inf if point[0] == 0.5 else 1.0
+
+    outcome = _optimization._local_search(invalid_at_start, np.full(2, 0.5), 100)
+    assert outcome.evaluations == 2
+    np.testing.assert_array_equal(seen[-1], np.full(2, 0.25))
+    assert outcome.message == (
+        "stopped early: a step reached numerically invalid noise settings"
+    )
+
+
 def test_parameter_space_round_trips_and_reports_bounds() -> None:
     space = _parameters._ParameterSpace.from_settings(
         _config(), NoiseTuningSettings(q_storage_multiplier_bounds=(2.0, 3.0))

@@ -34,14 +34,18 @@ def _local_search(
 
     evaluations = 0
     met_invalid_value = False
+    # Whether each evaluated point was valid. SciPy's final ``fun`` can belong
+    # to a rejected trial point rather than the returned ``x``.
+    valid_points: dict[bytes, bool] = {}
 
     def counted(point: Array) -> float:
         nonlocal evaluations, met_invalid_value
         evaluations += 1
         value = objective(point)
-        if np.isfinite(value):
+        valid = bool(np.isfinite(value))
+        valid_points[np.asarray(point, dtype=float).tobytes()] = valid
+        if valid:
             return value
-        # NaN would leave SciPy's final value NaN even at a valid point.
         met_invalid_value = True
         return np.inf
 
@@ -54,19 +58,23 @@ def _local_search(
             bounds=[(0.0, 1.0)] * len(start),
             options={"maxfun": max_evaluations},
         )
+    point = np.asarray(result.x, dtype=float)
     if met_invalid_value:
+        key = point.tobytes()
+        if key not in valid_points:
+            counted(point)
         return _SearchOutcome(
-            point=np.asarray(result.x),
+            point=point,
             evaluations=evaluations,
             converged=False,
             message=(
                 "stopped early: a step reached numerically invalid noise settings"
-                if np.isfinite(result.fun)
+                if valid_points[key]
                 else "stopped at numerically invalid noise settings"
             ),
         )
     return _SearchOutcome(
-        point=np.asarray(result.x),
+        point=point,
         evaluations=evaluations,
         converged=bool(result.success),
         message=str(result.message),
