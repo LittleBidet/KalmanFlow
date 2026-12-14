@@ -637,6 +637,21 @@ def test_retuned_optimum_kept_as_base_still_reports_identifiability(
         )
 
     monkeypatch.setattr(_optimization, "_local_search", stop_at_upper_corner)
+    real_evaluate = _candidate._evaluate_candidate
+    filtered: list[tuple[float, ...]] = []
+
+    def recording_evaluate(prepared, **options):
+        filtered.append(
+            (
+                options["q_storage_override"],
+                options["q_inflow"],
+                options["q_outflow_override"],
+                *np.diag(options["r_override"]),
+            )
+        )
+        return real_evaluate(prepared, **options)
+
+    monkeypatch.setattr(_candidate, "_evaluate_candidate", recording_evaluate)
     updates: list[NoiseTuningProgress] = []
     again = tune_inflow_noise(
         storage,
@@ -660,12 +675,15 @@ def test_retuned_optimum_kept_as_base_still_reports_identifiability(
         rtol=0.05,
     )
     # The phase limit covers one gradient probe per term, a possible center,
-    # and the Hessian.
+    # and the Hessian. The base's cached pass is the probes' center, and no
+    # parameter set is filtered twice.
     phase = [u for u in updates if u.phase == "identifiability"]
     free = len(again.identifiability)
-    assert phase[0].evaluation_limit == len(_types._PARAMETER_NAMES) + 2 * free**2 + 2
-    assert 0 < phase[-1].evaluations <= phase[0].evaluation_limit
+    probes = len(_types._PARAMETER_NAMES)
+    assert phase[0].evaluation_limit == probes + 2 * free**2 + 2
+    assert probes + 2 * free**2 <= phase[-1].evaluations <= probes + 2 * free**2 + 1
     assert {u.phase_count for u in updates} == {4}
+    assert len(filtered) == len(set(filtered))
 
 
 def test_search_is_reproducible() -> None:

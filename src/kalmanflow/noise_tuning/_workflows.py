@@ -562,7 +562,7 @@ def _check_identifiability(
         proposable=False,
     )
     if is_base:
-        gap, capped = _stationarity(objective, space, selected)
+        gap, toward_bound = _stationarity(objective, space, selected)
         if gap > _STATIONARITY_TOLERANCE:
             return pd.DataFrame(), [
                 "identifiability was not checked because the kept base terms are "
@@ -570,7 +570,7 @@ def _check_identifiability(
                 f"tolerance {_STATIONARITY_TOLERANCE:g})"
             ]
         # A term still falling toward a nearby bound is treated as on it.
-        free = [name for name in free if name not in capped]
+        free = [name for name in free if name not in toward_bound]
         if not free:
             return pd.DataFrame(), []
     hessian = _identifiability._log_space_hessian(
@@ -587,22 +587,22 @@ def _inside_search_box(space: _ParameterSpace, parameters: Mapping[str, float]) 
 def _stationarity(
     objective: _Objective, space: _ParameterSpace, candidate: _Candidate
 ) -> tuple[float, tuple[str, ...]]:
-    """Return the largest projected-gradient component and the capped terms.
+    """Return the largest projected-gradient component and terms facing a bound.
 
     The gradient is taken as the local searches see it: by forward
     differences in their unit-cube coordinates, stepping backward from an
     upper bound, and projected onto the box as L-BFGS-B projects it, which
     caps a component pointing at a bound by the distance to it. Those terms
     are returned, because their likelihood keeps falling toward the bound.
-    The candidate's own pass supplies the center unless clipping into the
-    box moved it, so this costs one filtering pass per tuned term. A probe
-    that fails the validity checks makes the largest component infinite.
+    The center is the candidate's cached score unless clipping into the box
+    moved it, so this costs one filtering pass per tuned term. A probe that
+    fails the validity checks makes the largest component infinite.
     """
 
     encoded = space.encode(candidate.parameters)
     point = np.clip(encoded, 0.0, 1.0)
     center = (
-        objective.score(candidate.result)
+        objective(candidate.parameters)
         if np.array_equal(point, encoded)
         else objective(space.decode(point))
     )
@@ -617,12 +617,12 @@ def _stationarity(
     projected = np.where(
         gradient < 0.0, np.maximum(point - 1.0, gradient), np.minimum(point, gradient)
     )
-    capped = tuple(
+    toward_bound = tuple(
         name
         for name, value, raw in zip(_PARAMETER_NAMES, projected, gradient, strict=True)
         if value != raw
     )
-    return float(np.max(np.abs(projected))), capped
+    return float(np.max(np.abs(projected))), toward_bound
 
 
 def _candidate_row(
